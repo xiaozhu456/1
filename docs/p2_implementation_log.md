@@ -27,3 +27,13 @@
 - 自动门禁：`python -m benchmarks.xss_eval --compare rsi/xss/r5_pre_fix.json rsi/xss/verifier_regression_v2.json` 退出码 `0`：`old_tp_lost=0`、`new_fp=0`、`new_tp=5>old_tp=4`（`recall=True`）。修复后实测 `tp=5 fn=0 fp=0 tn=5 unresolved=0`，耗时约 71.5s，0 LLM token。
 - 人工 3 问：通用机制 ✅ / 保持可合并结构且未堆死 payload ✅ / 95 行 ≤120 ✅。holdout 本轮未触发（累计晋升 1/3）。
 - 说明：本次首轮 RSI 的净收益是确定性验证器 + SKILL 机制的配对回归提升，不是 live LLM 分数；真实黑盒 live 基线仍需在有模型配额时执行。
+
+## P2.3 L0 可选 rscan 探针样本导入
+
+- 状态：已完成，随本功能提交。
+- 新增 `loop_pentest/l0_import.py`：`load_rscan_import()` / `load_rscan_samples()` 解析 rscan JSON（含顶层 `findings`）或 JSONL，抽取候选注入点并做：
+  - 协议/主机白名单过滤（支持精确主机与 `*.example.com` 通配）；越界或无 URL 记录计入 `skipped`。
+  - 载荷剥离：query 目标参数统一替换为无害 `1`（其他参数保留），fragment/hash 载荷替换为 `hello`，防止把扫描器 payload 当 ground-truth 喂给 worker；`response_snippet` 仅保留脱敏上下文摘要 `rscan <kind> <context>`。
+  - 按 `(method, url)` 去重并稳定编号 `rscan-001...`。
+- `loop_pentest/cli.py` 新增 `--rscan-file`（可重复），`_resolve_inputs()` 将其与 `--url/--samples-file/--flows-file/--har` 并列合入 `samples`，并更新缺输入错误提示。
+- 验证：新增 `tests/test_l0_import.py` 3 项通过（0.04s）：JSON 导入剥离/去重/范围过滤/编号；JSONL + 通配主机过滤；CLI 接受 `--rscan-file` 且 `--dry-run` 零模型调用输出 `rscan-001/002`。
