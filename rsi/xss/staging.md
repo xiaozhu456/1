@@ -28,3 +28,13 @@
 - 需补回归用例：是（`R5-vuln` / `R5-safe` 已加入 `benchmarks/xss_lab.py`）。
 - 失败/备注：修复前 `rsi/xss/r5_pre_fix.json` 实测 `tp=4 fn=1 fp=0 tn=5`（R5-vuln 未触发）；修复后 `rsi/xss/verifier_regression_v2.json` 实测 `tp=5 fn=0 fp=0 tn=5`，`--compare` 自动门禁通过（`old_tp_lost=0`, `new_fp=0`, `recall=True`）。
 
+## [STAGE-002] 上下文感知回退载荷（属性逃逸与 javascript: 链接）
+
+- 状态：pending（来自 P2.5 首轮 live 黑盒基线，待下一轮 RSI）
+- 来源：real-world/lab 脱敏（盲测 10 关基线）
+- 归因类别：上下文直觉 + 验证器
+- 机制假设：当前 L2 回退载荷只覆盖 HTML 文本上下文（`<img src=x onerror=console.log(...)>`），当 worker 报告的原始载荷落在 HTML 属性上下文（R2）或 `href="javascript:..."` URL 属性上下文（R4）且未携带唯一标记时，回退无法确认，真实可执行点被保守降为 `candidate`；下一轮应让回退尝试按上下文生成属性引号逃逸 / `javascript:` 点击载荷，并同步补配对回归用例。
+- 拟改小节：`hunt-xss/SKILL.md -> 执行证据的最低标准`（补充上下文载荷选择）；`loop_pentest/verifiers/xss_verifier.py` 回退载荷选择。
+- 需补回归用例：是（新增属性上下文与 href 上下文的受限标记对）。
+- 失败/备注：P2.5 基线 `tp=3 fn=2 fp=0 tn=5`，其中 R2-vuln / R4-vuln 报 `candidate`。
+

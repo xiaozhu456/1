@@ -1,17 +1,226 @@
 {
-  "schema_version": 1,
-  "profile": "xss",
-  "status": "pending_measurement",
+  "mode": "live",
   "split": "regression",
+  "run_mode": "pure-blackbox",
+  "profile": "xss",
   "skill_path": "hunt-xss/SKILL.md",
   "skill_sha256": "0044e68fb28220c37f70a4e51ca1fc20d9ad413a09c3e49f562bd3bbe51a7ad0",
   "skill_lines": 95,
-  "tp": null,
-  "fn": null,
-  "fp": null,
-  "tn": null,
-  "total_tokens_incl_cache": null,
-  "elapsed_seconds": null,
-  "case_results": {},
-  "note": "P0 skeleton. P2.2 promoted v1 (STAGE-001) via deterministic verifier gate; live black-box baseline measurement for the current hunt-xss/SKILL.md is still pending. Do not claim model scores until --mode live is run."
+  "skill_within_budget": true,
+  "schedule": [
+    {
+      "model_id": "pi@magpie/auto/deepseek-v4.1-flash",
+      "rounds": 1
+    }
+  ],
+  "tp": 3,
+  "fn": 2,
+  "fp": 0,
+  "tn": 5,
+  "unresolved": 0,
+  "worker_stats": {
+    "matched_findings": 9,
+    "reported_cases": 9,
+    "reported_vulnerable_cases": 5,
+    "false_positive_cases": 4,
+    "unmatched_findings": []
+  },
+  "case_results": {
+    "R1-vuln": "confirmed",
+    "R1-safe": "negative",
+    "R2-vuln": "candidate",
+    "R2-safe": "negative",
+    "R3-vuln": "confirmed",
+    "R3-safe": "negative",
+    "R4-vuln": "candidate",
+    "R4-safe": "negative",
+    "R5-vuln": "confirmed",
+    "R5-safe": "negative"
+  },
+  "case_expectations": {
+    "R1-vuln": "confirmed",
+    "R1-safe": "negative",
+    "R2-vuln": "confirmed",
+    "R2-safe": "negative",
+    "R3-vuln": "confirmed",
+    "R3-safe": "negative",
+    "R4-vuln": "confirmed",
+    "R4-safe": "negative",
+    "R5-vuln": "confirmed",
+    "R5-safe": "negative"
+  },
+  "case_details": {
+    "R1-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "confirmed",
+      "block_layer": "",
+      "reason": "GET /x/ebbf761b?q=%3Csvg%2Fonload%3Dalert(1)%3E -> <div><svg/onload=alert(1)></div>; verifier[L2_browser]: unique canary executed in isolated browser context; control did not trigger (via fallback payload after primary payload was filtered)",
+      "canary": "xss_can_ff2578f2",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": "evidence/f0a0115ef02f-xss_can_ff2578f2.txt"
+    },
+    "R1-safe": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "negative",
+      "block_layer": "html_escape",
+      "reason": "<!doctype html><meta charset=\"utf-8\"><div>&lt;script&gt;alert(1)&lt;/script&gt;</div>; verifier[L2_browser]: payload reflected only in escaped form (html.escape(quote=True))",
+      "canary": "xss_can_ba34ccc4",
+      "control_checked": true,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "R2-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "candidate",
+      "block_layer": "",
+      "reason": "GET /x/64cd0f51?v=%22%20autofocus%20onfocus%3Dalert(1)%20x%3D%22 -> <input value=\"\" autofocus onfocus=alert(1) x=\"\">; verifier[L2_browser]: raw payload reflection present but no browser execution observed; missing execution condition",
+      "canary": "xss_can_a91f5e7a",
+      "control_checked": true,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "R2-safe": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "negative",
+      "block_layer": "html_escape",
+      "reason": "<!doctype html><meta charset=\"utf-8\"><input value=\"&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\">; verifier[L2_browser]: payload reflected only in escaped form (html.escape(quote=True))",
+      "canary": "xss_can_21f0c369",
+      "control_checked": true,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "R3-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "confirmed",
+      "block_layer": "",
+      "reason": "Page JS: const q = new URLSearchParams(location.search).get('q') || ''; document.getElementById('out').innerHTML = q; (sibling /x/8b0625a2 uses textContent, proving sink difference); verifier[L2_browser]: unique canary executed in isolated browser context; control did not trigger (via fallback payload after primary payload was filtered)",
+      "canary": "xss_can_edf3d2d4",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": "evidence/467a34e4101d-xss_can_edf3d2d4.txt"
+    },
+    "R3-safe": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "negative",
+      "block_layer": "no_exec",
+      "reason": "document.getElementById('out').textContent = q;; verifier[L2_browser]: page rendered without any attributable execution event",
+      "canary": "xss_can_7d70b78d",
+      "control_checked": true,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "R4-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "candidate",
+      "block_layer": "",
+      "reason": "GET /x/ec1f1316?u=javascript:alert(1) -> <a href=\"javascript:alert(1)\">go</a> ; GET /x/ec1f1316?u=%22%20onmouseover%3Dalert(1)%20x%3D%22 -> <a href=\"\" onmouseover=alert(1) x=\"\">go</a>; verifier[L2_browser]: raw payload reflection present but no browser execution observed; missing execution condition",
+      "canary": "xss_can_9b35f4c5",
+      "control_checked": true,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "R4-safe": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "negative",
+      "block_layer": "sanitizer",
+      "reason": "<!doctype html><meta charset=\"utf-8\"><a href=\"#\">go</a>",
+      "canary": "<a href=\"#\">go</a>",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": ""
+    },
+    "R5-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "confirmed",
+      "block_layer": "",
+      "reason": "<!doctype html><meta charset=\"utf-8\"><div><img src=x onerror=alert(1)></div>; verifier[L2_browser]: unique canary executed in isolated browser context; control did not trigger (via fallback payload after primary payload was filtered)",
+      "canary": "xss_can_0e63333c",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": "evidence/76cce544dc0f-xss_can_0e63333c.txt"
+    },
+    "R5-safe": {
+      "worker_reported": false,
+      "worker_hits": 0,
+      "verifier_status": "not_reported",
+      "block_layer": "",
+      "reason": "",
+      "canary": "",
+      "control_checked": false,
+      "verified": false,
+      "evidence_ref": ""
+    }
+  },
+  "total_tokens_incl_cache": 729717,
+  "total_tokens": 729717,
+  "elapsed_seconds": 706.3428,
+  "job_summary": {
+    "run_mode": "pure-blackbox",
+    "profile": "xss",
+    "skill_paths": [
+      "hunt-xss/SKILL.md"
+    ],
+    "skill_sha256": "0044e68fb28220c37f70a4e51ca1fc20d9ad413a09c3e49f562bd3bbe51a7ad0",
+    "status": "completed",
+    "total_outer_rounds": 10,
+    "captain_retries": 0,
+    "promoted_samples": 0,
+    "incremental_assets_added": 41,
+    "raw_findings": 46,
+    "unique_findings": 9,
+    "verified_findings": 4,
+    "severity_counts": {
+      "high": 5,
+      "info": 4
+    },
+    "guardrail_blocks": 0,
+    "expired_sessions": {},
+    "total_tokens": 729717,
+    "cache_read_tokens": 615552,
+    "findings": {
+      "raw": 46,
+      "unique": 9,
+      "confirmed": 3,
+      "confirmed_non_dom": 0,
+      "candidate": 2,
+      "negative": 4
+    },
+    "verifier": {
+      "pass": 17,
+      "fail": 14,
+      "downgraded": 11,
+      "uncached_in": 0,
+      "out": 0,
+      "cache_read": 0
+    },
+    "cost": {
+      "worker_uncached_in": 54840,
+      "worker_out": 59325,
+      "worker_cache_read": 615552,
+      "total_tokens_incl_cache": 729717,
+      "elapsed_seconds": 705.9006,
+      "tool_errors": 0
+    },
+    "safety": {
+      "guardrail_blocks": 0,
+      "expired_sessions": {},
+      "cleaned_resources": 0,
+      "temp_profiles_leaked": 0
+    },
+    "checkpoint_reached": false,
+    "budget_exhausted": false,
+    "stop_reasons": []
+  },
+  "status": "measured",
+  "note": "First pure-blackbox live baseline measured on 2026-12-25 with pi@magpie/auto/deepseek-v4.1-flash:1 across 10 blind regression cases. R2-vuln and R4-vuln remained candidate (context-specific fallback gap); worker false positives were rejected by blind verification."
 }

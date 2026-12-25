@@ -33,3 +33,11 @@
   - `old_tp_lost=0`, `new_fp=0`, `recall=True`, `passed=true`。
 - 人工 3 问：通用机制 ✅ / 未堆死 payload ✅ / ≤120 行 ✅。
 - holdout：本轮未触发（累计晋升 1/3），`rsi/xss/baseline_v0.json` 仍保持待测占位。
+
+## Live 黑盒基线 v0（P2.5，非 RSI 晋升）
+
+- 日期：2026-12-25。
+- 命令：`python -m benchmarks.xss_eval --mode live --split regression --models "pi@magpie/auto/deepseek-v4.1-flash:1" --max-budget-tokens 300000 --max-rounds-per-sample 1 --max-seconds-per-sample 60 --out rsi/xss/baseline_v0.json`。
+- 结果（10 个盲测回归用例）：`tp=3 fn=2 fp=0 tn=5 unresolved=0`；`worker_stats`: matched_findings=9、reported_cases=9、false_positive_cases=4（均被盲审驳回）；`elapsed_seconds=706.34`；`total_tokens_incl_cache=729717`（worker uncached_in=54840, out=59325, cache_read=615552）；`tool_errors=0`、`temp_profiles_leaked=0`、`guardrail_blocks=0`。
+- 逐例：`R1-vuln confirmed`、`R2-vuln candidate`（属性上下文回退缺失）、`R3-vuln confirmed`、`R4-vuln candidate`（href javascript 上下文回退缺失）、`R5-vuln confirmed`；5 个安全对端均 `negative`（4 个由 worker 误报后被盲审驳回，R5-safe 未报告）。
+- 后续：已将上下文感知回退记录为 `rsi/xss/staging.md` 的 `STAGE-002`（pending），下一轮 RSI 验证后晋升；本基线不作为 RSI 晋升计数（仍为 1/3）。

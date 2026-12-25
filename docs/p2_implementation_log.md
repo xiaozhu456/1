@@ -49,3 +49,12 @@
   - RSI 骨架：`rsi/sqli/{staging.md,changelog.md,baseline_v0.json}`（`pending_measurement`）。
   - 注册：`loop_pentest/verifiers/registry.py` 注册 `sqli -> SQLi / SqliVerifier / hunt-sqli/SKILL.md`。
 - 验证：`tests/test_sqli_plugin.py` 4 项通过（4.08s）：paired regression 全对、registry/profile 可解析、`run_pentest_job(profile="sqli")` 引擎自动分派 `SqliVerifier` 并写独立证据文件、CLI 退出 0；`python -m benchmarks.sqli_eval --mode verifier --split regression` 实测 `tp=2 fn=0 fp=0 tn=2 unresolved=0`（约 1.44s，0 LLM token）。
+
+## P2.5 纯净黑盒 live 基线（`rsi/xss/baseline_v0.json` 实测）
+
+- 状态：已完成，随本功能提交。
+- 命令：`python -m benchmarks.xss_eval --mode live --split regression --models "pi@magpie/auto/deepseek-v4.1-flash:1" --max-budget-tokens 300000 --max-rounds-per-sample 1 --max-seconds-per-sample 60 --out rsi/xss/baseline_v0.json`。
+- 条件：盲测别名 10 关（5 对 regression）、`run_mode=pure-blackbox`、`tool_mode=guarded-extension`、`allowed_hosts=("127.0.0.1",)`；worker 仅见 `case-01..10` 与 `/x/<8hex>` 路径；`hunt-xss/SKILL.md` 为 P2.2 v1（95 行，SHA-256 `0044e68f...`）。
+- 实测结果：`tp=3 fn=2 fp=0 tn=5 unresolved=0`；`worker_stats`：matched_findings=9、reported_cases=9、reported_vulnerable_cases=5、false_positive_cases=4（4 个 worker 误报均被盲审 `negative` 驳回，端到端无 FP）；耗时 `706.34s`；`total_tokens_incl_cache=729717`（worker uncached_in=54840, out=59325, cache_read=615552）；`tool_errors=0`、`temp_profiles_leaked=0`、`guardrail_blocks=0`。
+- 逐例：R1-vuln/R3-vuln/R5-vuln `confirmed`；R2-vuln（属性上下文）与 R4-vuln（href javascript 上下文）在 worker 已报告的情况下因回退载荷仅覆盖 HTML 文本上下文而被保守判 `candidate`；R1-safe/R2-safe/R3-safe/R4-safe/R5-safe 全 `negative`。
+- 产出与后续：`rsi/xss/baseline_v0.json` 已替换为实测 JSON（`status=measured`，路径脱敏为 `hunt-xss/SKILL.md`）；`rsi/xss/changelog.md` 记录基线；`rsi/xss/staging.md` 新增 `STAGE-002`（上下文感知回退，pending）留待下一轮 RSI；同步更新 `tests/test_p0_skills_and_rsi.py` 的基线一致性断言（校验 `status=measured`、`mode=live`、`run_mode=pure-blackbox` 及实测数值）；未伪造任何分数。

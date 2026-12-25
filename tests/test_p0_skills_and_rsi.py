@@ -43,7 +43,7 @@ class TestP0SkillsAndRsiSkeleton(unittest.TestCase):
         self.assertIn("## 证据分层", global_text)
         self.assertIn("## 验证后置", global_text)
 
-    def test_xss_skill_mirror_and_pending_baseline_are_consistent(self) -> None:
+    def test_xss_skill_mirror_and_measured_baseline_are_consistent(self) -> None:
         global_bytes = GLOBAL_XSS.read_bytes()
         mirror_bytes = (REPO_ROOT / "skills" / "hunt-xss" / "SKILL.md").read_bytes()
         self.assertEqual(global_bytes, mirror_bytes)
@@ -52,13 +52,17 @@ class TestP0SkillsAndRsiSkeleton(unittest.TestCase):
         digest = hashlib.sha256(global_bytes).hexdigest()
 
         baseline = json.loads((REPO_ROOT / "rsi" / "xss" / "baseline_v0.json").read_text(encoding="utf-8"))
-        self.assertEqual(baseline["status"], "pending_measurement")
+        self.assertEqual(baseline["status"], "measured")
+        self.assertEqual(baseline["mode"], "live")
+        self.assertEqual(baseline["run_mode"], "pure-blackbox")
         self.assertEqual(baseline["profile"], "xss")
+        self.assertEqual(baseline["skill_path"], "hunt-xss/SKILL.md")
         self.assertEqual(baseline["skill_sha256"], digest)
         self.assertEqual(baseline["skill_lines"], len(lines))
         for key in ("tp", "fn", "fp", "tn", "total_tokens_incl_cache", "elapsed_seconds"):
-            self.assertIsNone(baseline[key], key)
-        self.assertEqual(baseline["case_results"], {})
+            self.assertIsInstance(baseline[key], (int, float), key)
+        self.assertIn("R1-vuln", baseline["case_results"])
+        self.assertIn("R5-vuln", baseline["case_results"])
 
     def test_rsi_skeleton_is_present_and_worker_default_is_runtime_only(self) -> None:
         rsi = REPO_ROOT / "rsi"
