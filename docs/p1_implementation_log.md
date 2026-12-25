@@ -22,7 +22,16 @@
 - 新增 `benchmarks/xss_lab.py`（纯标准库、127.0.0.1:0）：4 对 regression（HTML 文本、属性、DOM innerHTML/textContent、href 协议）+ 2 对 holdout（内联 JS 字符串、unsafe-inline vs strict nonce CSP）+ 2 个 stored 附加夹具；含噪声页、跨源子资源页与 `X-POC-Actor` 记录用于护栏测试。评估脚本在 P1.4 接入。
 - 验证：`tests/test_xss_l2_verifier.py` 8 项通过（真实 Chromium 63.5s；regression 全 8 例预期、H2-vuln confirmed / H2-safe `negative(csp)` 且 CSP 违规非空、stored POST→fresh GET confirmed 与 safe html_escape、control 噪声 candidate、跨源子资源被 abort、缺 Playwright 降级 L1 `env_unavailable`、non-DOM 分类、运行前后无新增 profile 目录）。
 
+## P1.3 引擎硬护栏、验证器接线、证据落盘与完整账单
+
+- 状态：已完成，随本功能提交。
+- `models.py` 新增 `BudgetPolicy`（max_tokens / checkpoint_ratio=0.70 / hard_ratio=1.0 / cache_weight / 单入口轮次、时长、停滞阈值）；`engine.py` 新增线程安全 `BudgetTracker`，按 `uncached_in + out + cache_weight*cache_read` 计算水位，默认 `cache_weight=0`，同时完整记录 `worker_uncached_in/out/cache_read`、`verifier_*`、`tool_errors`。`cache_read` 与 verifier 成本均进入 `total_tokens_incl_cache`。
+- 单入口止损：`max_rounds_per_sample`、`max_seconds_per_sample`、连续无新 delta 且无新唯一候选的 `max_stagnant_rounds`（默认 3，0 关闭）；达到即记录 `stop_reasons` 并切到下一入口。70% → `checkpoint_mode`，当前轮完成收尾/验证后停止后续探索与新入口，状态 `checkpoint_completed`；100% → `budget_exhausted`，停止后续轮次并完整落盘。多入口/并发路径均检查全局水位。
+- 验证器接线：`DualLoopOrchestrator._verify_pending_findings()` 按 `vuln_type` 从注册表取 `XssVerifier`，以 `allowed_hosts` 调盲审；异常 fail-closed 为 candidate。其它未注册类型继续走原 `PocVerifier`，不破坏旧能力。
+- 证据落盘：verifier 返回 confirmed/confirmed_non_dom 时，脱敏 `raw_evidence` 写入 `<artifact_dir>/evidence/<dedup_hash>-<canary>.txt`，主记录写 `status/block_layer/evidence_marker=新 canary/control_checked=True/evidence_ref`；缺 artifact 目录、写失败或 raw evidence 为空立即降级 candidate。每轮 `on_round_end` 落盘时再次 `normalize_finding`，并新增「同一 evidence 文件只允许支撑一条 confirmed」校验（重复引用第二条降级 `duplicate_evidence_ref`）；`FindingStore.status_counts(base_dir)` 与落盘口径一致。
+- 账单：`t3_bridge.py` 将 `max_budget_tokens / max_rounds_per_sample / max_seconds_per_sample` 真正传入 `BudgetPolicy`，`summary.json` 保留旧顶层字段并新增 `status`、`skill_sha256`、`findings{raw,unique,confirmed,confirmed_non_dom,candidate,negative}`、`verifier{pass,fail,downgraded,uncached_in,out,cache_read}`、`cost{worker_uncached_in,worker_out,worker_cache_read,total_tokens_incl_cache,elapsed_seconds,tool_errors}`、`safety{guardrail_blocks,expired_sessions,cleaned_resources,temp_profiles_leaked}`、`stop_reasons`。`temp_profiles_leaked` 由运行前后 Temp profile 快照差集实测。
+- 验证：`tests/test_engine_guardrails.py` 10 项通过（70% checkpoint、100% 硬熔断不进入下一入口、单入口轮次/时长/停滞切换、每轮落盘强降级、重复证据文件降级、verifier cacheRead 记账、`run_pentest_job` 真实 XssVerifier→confirmed→独立证据文件、完整账单 1000+120+800=1920 tokens、skill 哈希）。既有 `test_loop_pentest.py` 6、`test_m1_m4_hardening.py` 5、`test_t3_omo.py` 4、`test_p0_*.py` 15、`test_xss_l1_verifier.py` 8 项通过；L1 测试显式 `browser_enabled=False` 保持纯 L1 断言。
+
 ## 后续功能
 
-- P1.3：引擎验证器接入、证据落盘、单入口止损、预算熔断与完整账单。
 - P1.4：`xss_eval` / `--compare` 门禁与门禁回归。

@@ -593,5 +593,5 @@ description: "<漏洞类型>专项工作流：先读 ../hunt-core/core.md 的通
 
 - [x] **P1.1 验证器契约与 XSS L1**：`VerifyResult` / `BaseVulnVerifier` 落地；`GuardrailGateway.send_detailed()` 保留响应头且兼容旧 `send()`；`xss` 注册 `XssVerifier`；L1 每次生成全新 canary、control-first、原始反射/无反射最高 `candidate`，转义/非 HTML MIME 可判 `negative`，存储型强制先写后读。
 - [x] **P1.2 XSS L2 浏览器真执行**：独立 BrowserContext + 全新 canary；control 先于 payload；存储型 POST 写入后 fresh GET 读取；CSP 结构化违规判 `negative(csp)`；dialog/PDF 上下文归 `confirmed_non_dom`；严格路由白名单与 `X-POC-Actor`；缺浏览器降级 L1 `candidate(env_unavailable)`；真实 Chromium 实测 regression 全过、H2-safe=csp、运行无新增 profile 目录。`benchmarks/xss_lab.py` 夹具已就绪，`xss_eval` 待 P1.4。
-- [ ] **P1.3 引擎硬护栏与账单**：单入口轮次/时长/无进展止损，70%/100% 预算熔断，每轮落盘断言，`summary.json` 全成本（含 cacheRead/verifier）。
+- [x] **P1.3 引擎硬护栏与账单**：`BudgetPolicy` / `BudgetTracker` 落地；70% checkpoint 与 100% budget_exhausted 实测；单入口轮次/时长/无进展切换、每轮强降级与证据文件唯一性校验生效；引擎按注册表调用 XssVerifier 并写独立脱敏证据；`summary.json` 新增 findings/verifier/cost/safety 完整账单，1000+120+800=1920 tokens 实测，Temp profile 前后快照实测零泄漏。
 - [ ] **P1.4 配对基准与门禁**：4 对 regression + 2 对 holdout；`--mode verifier --split regression` 达标；`--compare` 拦截退化/新增误报。

@@ -65,7 +65,7 @@ class TestXssL1Verifier(unittest.TestCase):
             return 200, f"<div>{value}</div>", {"Content-Type": "text/html; charset=utf-8"}
 
         gateway = self._gateway(transport)
-        verifier = XssVerifier()
+        verifier = XssVerifier(browser_enabled=False)
         result = verifier.verify(
             _finding(),
             {"http://lab.test"},
@@ -94,7 +94,7 @@ class TestXssL1Verifier(unittest.TestCase):
             value = parse_qs(urlsplit(url).query).get("q", [""])[0]
             return 200, f"<div>{html.escape(value, quote=True)}</div>", {"Content-Type": "text/html"}
 
-        result = XssVerifier().verify(
+        result = XssVerifier(browser_enabled=False).verify(
             _finding(),
             {"http://lab.test"},
             requester=self._gateway(transport),
@@ -109,7 +109,7 @@ class TestXssL1Verifier(unittest.TestCase):
             value = parse_qs(urlsplit(url).query).get("q", [""])[0]
             return 200, json.dumps({"q": value}), {"Content-Type": "application/json"}
 
-        result = XssVerifier().verify(
+        result = XssVerifier(browser_enabled=False).verify(
             _finding(),
             {"http://lab.test"},
             requester=self._gateway(transport),
@@ -126,7 +126,7 @@ class TestXssL1Verifier(unittest.TestCase):
                 {"Content-Type": "text/html"},
             )
         )
-        result = XssVerifier().verify(
+        result = XssVerifier(browser_enabled=False).verify(
             _finding(),
             {"http://lab.test"},
             requester=gateway,
@@ -156,7 +156,7 @@ class TestXssL1Verifier(unittest.TestCase):
             ),
             repro_request="GET /comments",
         )
-        result = XssVerifier().verify(
+        result = XssVerifier(browser_enabled=False).verify(
             finding,
             {"http://lab.test"},
             requester=self._gateway(transport),
@@ -172,7 +172,7 @@ class TestXssL1Verifier(unittest.TestCase):
     def test_stored_missing_setup_is_rejected_without_network(self) -> None:
         calls: list[object] = []
         gateway = self._gateway(lambda *args: calls.append(args) or (200, "ok", {}))
-        result = XssVerifier().verify(
+        result = XssVerifier(browser_enabled=False).verify(
             _finding(stored=True, repro_request="GET /comments"),
             {"http://lab.test"},
             requester=gateway,
@@ -185,7 +185,7 @@ class TestXssL1Verifier(unittest.TestCase):
     def test_out_of_scope_host_is_rejected_before_request(self) -> None:
         calls: list[object] = []
         gateway = self._gateway(lambda *args: calls.append(args) or (200, "ok", {}))
-        result = XssVerifier().verify(
+        result = XssVerifier(browser_enabled=False).verify(
             _finding(),
             {"http://lab.test"},
             requester=gateway,
@@ -198,4 +198,3 @@ class TestXssL1Verifier(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
