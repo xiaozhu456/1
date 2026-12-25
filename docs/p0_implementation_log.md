@@ -17,9 +17,18 @@
 - 历史档案标注：`D:\st\src\kaifa\xss50\COMPARE.md` 顶部已加「历史档案」声明，明确 L38–L50 含 writeup/源码提示，不作为纯净黑盒基线。
 - 后续约束：浏览器验证器使用受控临时目录并在 `finally` 清理；不再恢复硬编码 Node/Chromium 路径的 CDP 包装脚本。
 
+## P0.2 专项配置透传（`skill_paths` / `profile` / `run_mode`）
+
+- 状态：已完成，随本功能提交。
+- 新增 `loop_pentest/verifiers/registry.py`：`PLUGIN_REGISTRY["xss"]` 解析默认技能 `Path.home()/.agents/skills/hunt-xss/SKILL.md`；显式 `--skill` 原样覆盖默认值；未注册 profile 显式报 `ValueError`。
+- `PentestJobConfig` 新增并校验：`skill_paths`、`profile`、`run_mode`、`max_budget_tokens`、`max_rounds_per_sample`、`max_seconds_per_sample`、`clues_file`。
+- `run_pentest_job()` 非 `runtime_override` 路径把解析后的 `skill_paths` 同时传给 `pi` 与 `omo` 的 `PiCliConfig`，并把 `run_mode/profile/skill_paths` 写入 `summary.json`。
+- `pure-blackbox` 启动前硬拒绝 `rsi/`、`benchmarks/`、`ground-truth(_)` 路径以及 `tool_mode="shell"`；`hint-assisted` / `whitebox` 供离线评估显式使用。
+- `cli.py` 新增并透传 `--profile`、`--mode`、`--max-budget-tokens`、`--max-rounds-per-sample`、`--max-seconds-per-sample`、`--clues-file`；`--dry-run` 同样显示 profile 解析后的 `--skill`。
+- 边界说明：P0.2 只打通配置与隔离门禁；预算/单入口止损由 P1 在引擎中执行，CLI 帮助已明确标注。
+- 验证：`tests/test_p0_profile_passthrough.py` 5 项通过（含非 dry-run 构造 Pi/OmO 捕获 `PiCliConfig.skill_paths`、CLI 全字段透传、profile 默认/覆盖、黑盒隔离）；既有 `test_t3_omo.py` 4 项、`test_loop_pentest.py` 6 项通过。
+
 ## 后续功能
 
-- P0.2：`skill_paths` / `profile` / `run_mode` 透传。
 - P0.3：`Finding` 契约扩展与序列化强降级。
 - P0.4：`core.md` 增量、技能镜像与 `rsi/xss/` 骨架。
-

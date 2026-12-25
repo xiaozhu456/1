@@ -582,6 +582,6 @@ description: "<漏洞类型>专项工作流：先读 ../hunt-core/core.md 的通
 > 仓库根已同步为 `E:\ai\gemini`，每个功能单独 Git 提交；详细证据与命令结果见 [`p0_implementation_log.md`](./p0_implementation_log.md)。
 
 - [x] **P0.1 历史泄漏清理与旧物退役**：定向删除 148 个 `hs_profile_probe3_<digits>`（释放 859.28 MiB），保留无后缀基线目录与其他 Temp 数据；`cdp.sh` / `cdp_probe3.js` / `collect.py` 改为 `.retired`；`COMPARE.md` 标注历史档案。
-- [ ] **P0.2 专项透传**：`PentestJobConfig` / `PiCliConfig` / CLI 打通 `skill_paths`、`profile`、`run_mode`。
+- [x] **P0.2 专项透传**：`PentestJobConfig` / `PiCliConfig` / CLI 打通 `skill_paths`、`profile`、`run_mode`；`xss` 注册表默认技能与显式 `--skill` 覆盖已实测，`pure-blackbox` 拒绝改进态/评测目录与 shell 工具模式；预算字段已透传，执行器待 P1。
 - [ ] **P0.3 证据强降级**：扩展 `Finding` 字段，序列化层校验唯一 canary、对照组、存储型 `setup_request` 与证据文件。
 - [ ] **P0.4 技能与 RSI 骨架**：`core.md` 追加 7 行；建立技能仓库镜像、`rsi/xss/*`。

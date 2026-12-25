@@ -20,6 +20,13 @@
 5. **T3Code / 多 Agent 集成（[`t3_bridge.py`](loop_pentest/t3_bridge.py) & [`mcp_server.py`](loop_pentest/mcp_server.py)）**
    - 每个任务目录（`issue_dir`）实时落盘 `surface.md`、`surface.json`、`findings.json`、`rounds.jsonl`、`report.md` 与 `merge_back.md`，支持 `human_hints.txt` 与 `--resume` 断点续跑。
 
+## 专项配置（P0 硬底盘）
+
+- `--profile xss` 从 `loop_pentest/verifiers/registry.py` 解析默认技能（`~/.agents/skills/hunt-xss/SKILL.md`）；显式 `--skill` 原样覆盖默认路径，并在非 `--dry-run` 路径同时传给 Pi 与 OmO 的 `PiCliConfig.skill_paths`。
+- `--mode pure-blackbox` 为默认值：拒绝 `rsi/`、`benchmarks/`、`ground-truth/` 路径与 `shell` 工具模式，保留 `--no-mcp` 和受限 `http_probe` 工具；`hint-assisted` / `whitebox` 供离线评估使用。
+- `--max-budget-tokens`、`--max-rounds-per-sample`、`--max-seconds-per-sample`、`--clues-file` 已纳入 `PentestJobConfig` 与 `summary.json` 透传；P0 仅完成配置管道，预算/止损执行器在 P1 接入。
+- 全局技能在仓库 `skills/` 下有 Git 跟踪镜像；修改后需同步到 `C:\Users\admin\.agents\skills\` 供宿主加载。
+
 ## 安装与验证
 
 ### 1. 本地可编辑安装
