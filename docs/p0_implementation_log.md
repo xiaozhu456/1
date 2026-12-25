@@ -38,6 +38,15 @@
 - `pi_runtime.py`：解析 worker JSON 的新字段，布尔字段对字符串 `"false"` 安全处理，并在固定输出 schema 中声明这些字段（软提示，硬约束仍在序列化层）。
 - 验证：`tests/test_p0_finding_contract.py` 7 项通过（有效 confirmed/confirmed_non_dom 保留、缺失/泛 canary、对照未跑、存储型缺写请求、缺失/空白/越界证据文件、未知状态/negative、JSONL 往返与 worker 解析）；既有 `test_loop_pentest.py` 6 项、`test_m1_m4_hardening.py` 5 项、`test_t3_omo.py` 4 项通过。
 
+## P0.4 `core.md` 增量、技能镜像与 `rsi/xss/` 骨架
+
+- 状态：已完成，随本功能提交。
+- `C:\Users\admin\.agents\skills\hunt-core\core.md` 仅追加 7 行，原有 64 行纪律不动：5 行「跨类线索交接」（非本类原语不丢为 negative、脱敏由引擎写入 `rsi/clues.jsonl`、字段、弱接力、独立证据与禁放密钥/源码）+ 2 行「工具降级」（无 `browser_*` 时走外置验证器或 `loop_pentest`，保留护栏/canary/对照/清理）。
+- 总行数 64 → **71**（≤80）；SHA-256 `1a177e9b0130863971a1d80a84c42be35a0af60b8fa8f2a628b4a78fed1aaa87`；仓库镜像 `skills/hunt-core/core.md` 与全局副本逐字节一致。
+- `hunt-xss/SKILL.md` 本阶段不改（95 行 ≤120），仓库镜像与全局副本一致，SHA-256 `122d35dc4cecbdf98d3c1ef38be446ba4c5b6c18f7c278f0f6fcb03cba76eda3`。
+- 新增 `rsi/xss/staging.md`（脱敏候选模板）、`rsi/xss/changelog.md`（v0 仅骨架）、`rsi/xss/baseline_v0.json`（`status=pending_measurement`，所有指标为 `null`，未编造分数）与空的 `rsi/clues.jsonl`。
+- 验证：`tests/test_p0_skills_and_rsi.py` 3 项通过（71 行与镜像一致、技能哈希与预算、骨架/占位状态/默认技能不含改进态路径）。
+
 ## 后续功能
 
-- P0.4：`core.md` 增量、技能镜像与 `rsi/xss/` 骨架。
+- P0 四个功能已全部提交，待 P0 总回归后进入 P1：确定性验证器、引擎止损/预算熔断、配对基准与门禁。

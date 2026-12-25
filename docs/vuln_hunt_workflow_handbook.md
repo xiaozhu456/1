@@ -584,4 +584,5 @@ description: "<漏洞类型>专项工作流：先读 ../hunt-core/core.md 的通
 - [x] **P0.1 历史泄漏清理与旧物退役**：定向删除 148 个 `hs_profile_probe3_<digits>`（释放 859.28 MiB），保留无后缀基线目录与其他 Temp 数据；`cdp.sh` / `cdp_probe3.js` / `collect.py` 改为 `.retired`；`COMPARE.md` 标注历史档案。
 - [x] **P0.2 专项透传**：`PentestJobConfig` / `PiCliConfig` / CLI 打通 `skill_paths`、`profile`、`run_mode`；`xss` 注册表默认技能与显式 `--skill` 覆盖已实测，`pure-blackbox` 拒绝改进态/评测目录与 shell 工具模式；预算字段已透传，执行器待 P1。
 - [x] **P0.3 证据强降级**：`Finding` 新字段全部向后兼容；`normalize_finding()` 在落盘层强制校验唯一 canary、对照组、存储型 `setup_request`、`evidence/` 内非空证据文件；`findings.jsonl` 与兼容 `findings.json` 双写，原因写入 `evidence`。
-- [ ] **P0.4 技能与 RSI 骨架**：`core.md` 追加 7 行；建立技能仓库镜像、`rsi/xss/*`。
+- [x] **P0.4 技能与 RSI 骨架**：`core.md` 由 64 行增至 71 行（仅追加 7 行，≤80），全局副本与 `skills/` 镜像一致；`hunt-xss/SKILL.md` 保持 95 行并记录 SHA-256；`rsi/xss/` 三件套为明确待测占位（`pending_measurement`，无编造指标），`rsi/clues.jsonl` 为空。
+- **P0 结论**：四项代码/清理/文档工作均已分别提交；进入 P1 前执行总回归与残留检查。
