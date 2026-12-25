@@ -41,3 +41,19 @@
 - 结果（10 个盲测回归用例）：`tp=3 fn=2 fp=0 tn=5 unresolved=0`；`worker_stats`: matched_findings=9、reported_cases=9、false_positive_cases=4（均被盲审驳回）；`elapsed_seconds=706.34`；`total_tokens_incl_cache=729717`（worker uncached_in=54840, out=59325, cache_read=615552）；`tool_errors=0`、`temp_profiles_leaked=0`、`guardrail_blocks=0`。
 - 逐例：`R1-vuln confirmed`、`R2-vuln candidate`（属性上下文回退缺失）、`R3-vuln confirmed`、`R4-vuln candidate`（href javascript 上下文回退缺失）、`R5-vuln confirmed`；5 个安全对端均 `negative`（4 个由 worker 误报后被盲审驳回，R5-safe 未报告）。
 - 后续：已将上下文感知回退记录为 `rsi/xss/staging.md` 的 `STAGE-002`（pending），下一轮 RSI 验证后晋升；本基线不作为 RSI 晋升计数（仍为 1/3）。
+
+## v2（STAGE-002：上下文感知回退载荷）
+
+- 日期：2026-12-25。
+- 假设：worker 原始载荷不含唯一标记且落入属性上下文 / `javascript:` 链接上下文时，仅靠 HTML 文本回退会漏确认；回退载荷需按原始载荷形态选择属性引号逃逸或 `javascript:` 链接载荷，并同步补 `markerless=True` 配对夹具。
+- 改动摘要：
+  - `benchmarks/xss_lab.py`：`XssCase` 新增 `markerless` 字段；regression 新增 `R6-vuln/R6-safe`（属性引号逃逸）与 `R7-vuln/R7-safe`（`javascript:` 链接），共 7 对（14 例）；盲测别名改为按 `case_id` 生成独立不透明路径，避免同端点不同机制 case 碰撞。
+  - `loop_pentest/verifiers/xss_verifier.py`：`_fallback_payloads(canary, original_payload)` 按上下文选择：`javascript:` 链接 → `javascript:console.log('<canary>')`；引号/事件属性载荷 → 双/单引号逃逸 `autofocus onfocus="console.log('<canary>')"`；HTML 标签/文本 → `<img onerror=...>` / `<svg onload=...>`。
+  - `benchmarks/xss_eval.py`：live 评估按别名精确映射回 `case_id`，防止共享端点的不同用例互相吞命中。
+  - `hunt-xss/SKILL.md`（仓库镜像与宿主副本同步）：第 32 行补充“按上下文选择载荷（HTML 文本事件处理器 / 属性引号逃逸 / `javascript:` 链接）”，行数保持 95（≤120），新 SHA-256 `6be949e91d889857ec45ecc2c50f1e177d72f7e12ff5358de1cfb7e113282053`。
+- 自动门禁：PASS（`python -m benchmarks.xss_eval --compare rsi/xss/stage002_pre_fix.json rsi/xss/verifier_regression_v3.json`）
+  - 修复前 `stage002_pre_fix.json`：`tp=5 fn=2 fp=0 tn=7 unresolved=0`（R6-vuln / R7-vuln 为 `candidate`）。
+  - 修复后 `verifier_regression_v3.json`：`tp=7 fn=0 fp=0 tn=7 unresolved=0`（约 98.9s，0 LLM token）。
+  - `old_tp_lost=0`, `new_fp=0`, `recall=True`, `passed=true`。
+- 人工 3 问：通用机制 ✅ / 未堆死 payload 且按上下文收敛 ✅ / 95 行 ≤120 ✅。
+- holdout：累计晋升 2/3，尚未触发；`rsi/xss/baseline_v0.json` 保持 P2.5 在 v1 技能上的真实 live 历史基线，不篡改。

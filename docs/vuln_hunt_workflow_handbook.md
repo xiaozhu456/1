@@ -607,3 +607,9 @@ description: "<漏洞类型>专项工作流：先读 ../hunt-core/core.md 的通
 - [x] **P2.4 第二个插件 SQLi**：按 4 件套注册 `sqli`（`skills/hunt-sqli/SKILL.md` 44 行、`verifiers/sqli_verifier.py` 稳定 control + 布尔差分、`benchmarks/sqli_lab.py` 2 对 regression、`benchmarks/sqli_eval.py` 复用 `eval_gate.py`、`rsi/sqli/` 骨架）；`tests/test_sqli_plugin.py` 4 项通过，`--mode verifier --split regression` 实测 `tp=2 fn=0 fp=0 tn=2`；**未改动 `engine.py` / `t3_bridge.py` / `guardrail.py`**。
 - [x] **P2.5 纯净黑盒 live 基线**：用 `pi@magpie/auto/deepseek-v4.1-flash:1` 在盲测 10 关 regression 上完成 `--mode live --run-mode pure-blackbox`；实测 `tp=3 fn=2 fp=0 tn=5 unresolved=0`（R1/R3/R5 confirmed；R2 属性上下文、R4 href 上下文因回退仅覆盖 HTML 文本而保守 `candidate`；4 个 worker 误报全被盲审驳回）；耗时 706.34s，`total_tokens_incl_cache=729717`（uncached_in=54840/out=59325/cache_read=615552），`tool_errors=0`、`temp_profiles_leaked=0`；结果写入 `rsi/xss/baseline_v0.json`（`status=measured`），`rsi/xss/staging.md` 新增 `STAGE-002`（上下文感知回退，pending）。
 - **P2 结论**：P2.1–P2.5 均已完成并分别提交；XSS 插件具备 live 评估入口、首轮确定性 RSI 门禁与真实黑盒基线；L0 rscan 导入与第二个 SQLi 插件上线且未改动硬底盘；`STAGE-002` 作为下一轮 RSI 候选留待验证。
+
+### P3 实施进展
+
+> 证据与测试明细见 [`p3_implementation_log.md`](./p3_implementation_log.md)。
+
+- [x] **P3.1 第二轮 XSS RSI（STAGE-002 上下文感知回退）**：`benchmarks/xss_lab.py` 支持 `markerless=True` 并新增 `R6-vuln/R6-safe`（属性上下文）与 `R7-vuln/R7-safe`（`javascript:` 链接）配对，regression 扩为 7 对/14 例；盲测别名改为按 `case_id` 独立生成，`xss_eval` live 按别名精确回查 case。修复前 `stage002_pre_fix.json` 实测 `tp=5 fn=2 fp=0 tn=7` → `XssVerifier._fallback_payloads()` 按上下文选择属性引号逃逸 / `javascript:` 链接回退 + `hunt-xss/SKILL.md` 补充按上下文选择载荷（保持 95 行，新 SHA-256 `6be949e9...`）→ 修复后 `verifier_regression_v3.json` 实测 `tp=7 fn=0 fp=0 tn=7`（98.9s）；`--compare` 门禁通过（`old_tp_lost=0`, `new_fp=0`, `recall=True`）；`baseline_v0.json` 保留 P2.5 在 v1 技能上的实测历史基线。

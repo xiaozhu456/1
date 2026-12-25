@@ -30,11 +30,11 @@
 
 ## [STAGE-002] 上下文感知回退载荷（属性逃逸与 javascript: 链接）
 
-- 状态：pending（来自 P2.5 首轮 live 黑盒基线，待下一轮 RSI）
-- 来源：real-world/lab 脱敏（盲测 10 关基线）
+- 状态：promoted（P3.1 第二轮 RSI，2026-12-25）
+- 来源：real-world/lab 脱敏（P2.5 盲测 10 关 live 基线）
 - 归因类别：上下文直觉 + 验证器
-- 机制假设：当前 L2 回退载荷只覆盖 HTML 文本上下文（`<img src=x onerror=console.log(...)>`），当 worker 报告的原始载荷落在 HTML 属性上下文（R2）或 `href="javascript:..."` URL 属性上下文（R4）且未携带唯一标记时，回退无法确认，真实可执行点被保守降为 `candidate`；下一轮应让回退尝试按上下文生成属性引号逃逸 / `javascript:` 点击载荷，并同步补配对回归用例。
-- 拟改小节：`hunt-xss/SKILL.md -> 执行证据的最低标准`（补充上下文载荷选择）；`loop_pentest/verifiers/xss_verifier.py` 回退载荷选择。
-- 需补回归用例：是（新增属性上下文与 href 上下文的受限标记对）。
-- 失败/备注：P2.5 基线 `tp=3 fn=2 fp=0 tn=5`，其中 R2-vuln / R4-vuln 报 `candidate`。
+- 机制假设：当 worker 报告的原始载荷落在 HTML 属性上下文（R2/R6）或 `href="javascript:..."` URL 属性上下文（R4/R7）且未携带唯一标记时，需要按上下文生成回退载荷（双/单引号属性逃逸 + `autofocus onfocus="console.log('<canary>')"`；`javascript:console.log('<canary>')` 链接），仍要求对照组未触发与唯一随机值。
+- 拟改小节：`hunt-xss/SKILL.md -> 执行证据的最低标准`（补充按上下文选择载荷）；`loop_pentest/verifiers/xss_verifier.py` 的 `_fallback_payloads()` 上下文感知选择；`benchmarks/xss_lab.py` 支持 `markerless=True` 并新增 `R6/R7` 配对（每 case 独立盲测别名）。
+- 需补回归用例：是（`R6-vuln/R6-safe` 属性、`R7-vuln/R7-safe` javascript 链接，均为 markerless）。
+- 失败/备注：修复前 `rsi/xss/stage002_pre_fix.json` 实测 `tp=5 fn=2 fp=0 tn=7`（R6-vuln / R7-vuln 为 candidate）；修复后 `rsi/xss/verifier_regression_v3.json` 实测 `tp=7 fn=0 fp=0 tn=7 unresolved=0`（约 98.9s）；`--compare` 自动门禁通过（`old_tp_lost=0`, `new_fp=0`, `recall=True`）。
 

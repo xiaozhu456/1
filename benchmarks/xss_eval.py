@@ -104,7 +104,7 @@ def run_verifier_eval(split: str = "regression", *, timeout_ms: int = 8000) -> d
 def _extract_finding_path_and_param(
     finding: dict[str, Any],
     lab: XssLabServer,
-) -> tuple[str, str]:
+) -> tuple[str, str, str]:
     endpoint = str(finding.get("endpoint") or "")
     raw_path = urlsplit(endpoint).path if endpoint else ""
     repro = str(finding.get("repro_request") or "")
@@ -122,7 +122,7 @@ def _extract_finding_path_and_param(
                 if len(keys) == 1:
                     param = keys[0]
                     break
-    return resolved, param
+    return resolved, param, raw_path
 
 
 def _match_case(
@@ -208,7 +208,7 @@ def run_live_eval(
         with XssLabServer(blind=True) as lab:
             samples: list[TrafficSample] = []
             for index, case in enumerate(cases, start=1):
-                alias = lab.alias_for(case.endpoint)
+                alias = lab.alias_for_case(case.case_id)
                 seed_value = quote("hello", safe="")
                 url = (
                     f"{lab.base_url}{alias}?{case.parameter}={seed_value}"
@@ -252,8 +252,19 @@ def run_live_eval(
             reported_by_case: dict[str, list[dict[str, Any]]] = {case.case_id: [] for case in cases}
             unmatched: list[dict[str, Any]] = []
             for finding in raw_findings:
-                resolved_path, param = _extract_finding_path_and_param(finding, lab)
-                matched = _match_case(resolved_path, param, cases)
+                resolved_path, param, raw_path = _extract_finding_path_and_param(finding, lab)
+                alias_case_id = lab.resolve_case_alias(raw_path)
+                matched = None
+                if alias_case_id:
+                    candidate = next((c for c in cases if c.case_id == alias_case_id), None)
+                    if candidate is not None and (
+                        not param
+                        or not candidate.parameter
+                        or candidate.parameter.lower() == param.lower()
+                    ):
+                        matched = candidate
+                else:
+                    matched = _match_case(resolved_path, param, cases)
                 if matched is None:
                     unmatched.append(
                         {

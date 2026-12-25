@@ -141,7 +141,7 @@ class TestXssEvalAndCompare(unittest.TestCase):
         result = run_verifier_eval("regression", timeout_ms=6000)
         self.assertEqual(
             {key: result[key] for key in ("tp", "fn", "fp", "tn", "unresolved")},
-            {"tp": 5, "fn": 0, "fp": 0, "tn": 5, "unresolved": 0},
+            {"tp": 7, "fn": 0, "fp": 0, "tn": 7, "unresolved": 0},
         )
         self.assertEqual(result["mode"], "verifier")
         self.assertEqual(result["split"], "regression")
@@ -155,6 +155,12 @@ class TestXssEvalAndCompare(unittest.TestCase):
         self.assertEqual(result["case_details"]["R5-vuln"]["status"], "confirmed")
         self.assertIn("fallback payload", result["case_details"]["R5-vuln"]["reason"])
         self.assertEqual(result["case_details"]["R5-safe"]["block_layer"], "html_escape")
+        self.assertEqual(result["case_details"]["R6-vuln"]["status"], "confirmed")
+        self.assertIn("fallback payload", result["case_details"]["R6-vuln"]["reason"])
+        self.assertEqual(result["case_details"]["R6-safe"]["block_layer"], "html_escape")
+        self.assertEqual(result["case_details"]["R7-vuln"]["status"], "confirmed")
+        self.assertIn("fallback payload", result["case_details"]["R7-vuln"]["reason"])
+        self.assertEqual(result["case_details"]["R7-safe"]["block_layer"], "no_exec")
 
 
 if __name__ == "__main__":

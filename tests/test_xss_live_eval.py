@@ -171,7 +171,7 @@ class TestBlindLabAndLiveEval(unittest.TestCase):
         self.assertTrue(result["dry_run"])
         self.assertEqual(result["mode"], "live")
         self.assertEqual(result["split"], "regression")
-        self.assertEqual(len(result["case_ids"]), 10)
+        self.assertEqual(len(result["case_ids"]), 14)
         self.assertLessEqual(result["skill_lines"], 120)
         self.assertEqual(result["total_tokens_incl_cache"], 0)
         self.assertEqual(
@@ -201,14 +201,14 @@ class TestBlindLabAndLiveEval(unittest.TestCase):
 
         self.assertEqual(
             {k: result[k] for k in ("tp", "fn", "fp", "tn", "unresolved")},
-            {"tp": 5, "fn": 0, "fp": 0, "tn": 5, "unresolved": 0},
+            {"tp": 7, "fn": 0, "fp": 0, "tn": 7, "unresolved": 0},
         )
         self.assertEqual(result["mode"], "live")
         self.assertEqual(result["run_mode"], "pure-blackbox")
         self.assertEqual(result["case_results"]["R1-vuln"], "confirmed")
         self.assertEqual(result["case_results"]["R1-safe"], "negative")
-        self.assertEqual(result["worker_stats"]["matched_findings"], 5)
-        self.assertEqual(result["worker_stats"]["reported_vulnerable_cases"], 5)
+        self.assertEqual(result["worker_stats"]["matched_findings"], 7)
+        self.assertEqual(result["worker_stats"]["reported_vulnerable_cases"], 7)
         self.assertEqual(result["worker_stats"]["false_positive_cases"], 0)
         self.assertEqual(result["job_summary"]["cost"]["worker_uncached_in"], 100)
         self.assertEqual(result["job_summary"]["cost"]["worker_out"], 50)
@@ -216,7 +216,7 @@ class TestBlindLabAndLiveEval(unittest.TestCase):
         self.assertEqual(result["total_tokens_incl_cache"], 170)
         self.assertEqual(result["total_tokens"], 150)
         runtime = holder["runtime"]
-        self.assertEqual(len(runtime.seen_sample_ids), 10)
+        self.assertEqual(len(runtime.seen_sample_ids), 14)
         self.assertTrue(all(sid.startswith("case-") for sid in runtime.seen_sample_ids))
 
     def test_live_eval_worker_fp_rejected_by_verifier_keeps_end_to_end_clean(self) -> None:
@@ -237,9 +237,9 @@ class TestBlindLabAndLiveEval(unittest.TestCase):
 
         self.assertEqual(
             {k: result[k] for k in ("tp", "fn", "fp", "tn", "unresolved")},
-            {"tp": 5, "fn": 0, "fp": 0, "tn": 5, "unresolved": 0},
+            {"tp": 7, "fn": 0, "fp": 0, "tn": 7, "unresolved": 0},
         )
-        self.assertEqual(result["worker_stats"]["false_positive_cases"], 5)
+        self.assertEqual(result["worker_stats"]["false_positive_cases"], 7)
         self.assertEqual(result["case_details"]["R1-safe"]["worker_reported"], True)
         self.assertEqual(result["case_details"]["R1-safe"]["verifier_status"], "negative")
 
@@ -259,8 +259,8 @@ class TestBlindLabAndLiveEval(unittest.TestCase):
                     job_dir=tmpdir,
                 )
 
-        self.assertEqual(result["tp"], 5)
-        self.assertEqual(result["fp"], 5)
+        self.assertEqual(result["tp"], 7)
+        self.assertEqual(result["fp"], 7)
         self.assertEqual(result["tn"], 0)
 
     def test_live_eval_cli_dry_run_and_compare_gate(self) -> None:

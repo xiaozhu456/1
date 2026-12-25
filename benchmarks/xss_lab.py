@@ -31,6 +31,7 @@ class XssCase:
     stored: bool = False
     setup_path: str = ""
     setup_parameter: str = ""
+    markerless: bool = False
 
     def to_finding(
         self,
@@ -57,7 +58,7 @@ class XssCase:
             repro_request=repro,
             model_id=model_id,
             round_idx=round_idx,
-            evidence_marker=CANARY_PLACEHOLDER,
+            evidence_marker="" if self.markerless else CANARY_PLACEHOLDER,
             stored=self.stored,
             setup_request=setup_request,
             root_cause_key=f"{self.endpoint}/{self.parameter}/{self.mechanism}",
@@ -112,6 +113,22 @@ REGRESSION_CASES: list[XssCase] = [
     XssCase(
         "R5-safe", "regression", "r5_html_escape_blocks_fallback", False, "/r5/safe", "s",
         _SCRIPT_PAYLOAD, "negative", "html_escape",
+    ),
+    XssCase(
+        "R6-vuln", "regression", "attr_double_markerless_worker_payload", True, "/r2/vuln", "v",
+        '" autofocus onfocus=alert(1) x="', "confirmed", markerless=True,
+    ),
+    XssCase(
+        "R6-safe", "regression", "attr_double_markerless_escaped", False, "/r2/safe", "v",
+        '" autofocus onfocus=alert(1) x="', "negative", "html_escape", markerless=True,
+    ),
+    XssCase(
+        "R7-vuln", "regression", "href_javascript_markerless_worker_payload", True, "/r4/vuln", "u",
+        "javascript:alert(1)", "confirmed", markerless=True,
+    ),
+    XssCase(
+        "R7-safe", "regression", "href_javascript_markerless_allowlist", False, "/r4/safe", "u",
+        "javascript:alert(1)", "negative", "no_exec", markerless=True,
     ),
 ]
 
@@ -296,24 +313,27 @@ class XssLabServer:
         self._server._actor_headers = []  # type: ignore[attr-defined]
         self._server._alias_to_target = {}  # type: ignore[attr-defined]
         self._server._target_to_alias = {}  # type: ignore[attr-defined]
+        self._server._alias_to_case = {}  # type: ignore[attr-defined]
+        self._server._case_to_alias = {}  # type: ignore[attr-defined]
         self.blind = bool(blind)
         if self.blind:
-            endpoints = sorted(
-                {
-                    case.endpoint
-                    for case in (*REGRESSION_CASES, *HOLDOUT_CASES, *STORED_CASES)
-                }
-            )
+            cases = [*REGRESSION_CASES, *HOLDOUT_CASES, *STORED_CASES]
             alias_to_target: dict[str, str] = {}
             target_to_alias: dict[str, str] = {}
-            for index, endpoint in enumerate(endpoints, start=1):
+            alias_to_case: dict[str, str] = {}
+            case_to_alias: dict[str, str] = {}
+            for case in cases:
                 alias = f"/x/{secrets.token_hex(4)}"
                 while alias in alias_to_target:
                     alias = f"/x/{secrets.token_hex(4)}"
-                alias_to_target[alias] = endpoint
-                target_to_alias[endpoint] = alias
+                alias_to_target[alias] = case.endpoint
+                alias_to_case[alias] = case.case_id
+                case_to_alias[case.case_id] = alias
+                target_to_alias.setdefault(case.endpoint, alias)
             self._server._alias_to_target = alias_to_target  # type: ignore[attr-defined]
             self._server._target_to_alias = target_to_alias  # type: ignore[attr-defined]
+            self._server._alias_to_case = alias_to_case  # type: ignore[attr-defined]
+            self._server._case_to_alias = case_to_alias  # type: ignore[attr-defined]
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self.base_url = f"http://{host}:{self._server.server_port}"
 
@@ -321,9 +341,17 @@ class XssLabServer:
         """Return the opaque public path for an internal endpoint when blind mode is enabled."""
         return self._server._target_to_alias.get(endpoint, endpoint)  # type: ignore[attr-defined]
 
+    def alias_for_case(self, case_id: str) -> str:
+        """Return a distinct opaque public path for one benchmark case in blind mode."""
+        return self._server._case_to_alias.get(case_id, case_id)  # type: ignore[attr-defined]
+
     def resolve_alias(self, path: str) -> str:
         """Translate an opaque public path back to its internal lab endpoint."""
         return self._server._alias_to_target.get(path, path)  # type: ignore[attr-defined]
+
+    def resolve_case_alias(self, path: str) -> str | None:
+        """Translate an opaque public path back to its exact benchmark case id."""
+        return self._server._alias_to_case.get(path)  # type: ignore[attr-defined]
 
     def alias_map(self) -> dict[str, str]:
         """Return a copy of `{public_path: internal_path}` for blind runs."""
