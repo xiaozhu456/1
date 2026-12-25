@@ -32,6 +32,7 @@
 - 引擎硬护栏（P1.3）：`--max-budget-tokens` 到 70% 进入 checkpoint、到 100% 标 `budget_exhausted`；`--max-rounds-per-sample`、`--max-seconds-per-sample` 与连续无进展自动切换到下一入口。`XssVerifier` 结果经 `on_round_end` 强降级校验后写 `findings.jsonl`，confirmed 必须对应 `evidence/<hash>-<canary>.txt` 且证据文件唯一。`summary.json` 输出 `findings`、`verifier`、`cost`（含 worker cacheRead 与 verifier 计费）、`safety`（含 `temp_profiles_leaked` 实测）与 `stop_reasons`。
 - 配对评估与门禁（P1.4）：`python -m benchmarks.xss_eval --mode verifier --split regression` 实测 `tp=4 fn=0 fp=0 tn=4 unresolved=0`（约 36s，0 LLM token）；holdout 与 stored 自检全过。`python -m benchmarks.xss_eval --compare OLD.json NEW.json` 对旧 TP 丢失、新增 FP、无改进返回 1；支持 `--allow-neutral-refactor`。`--mode live`（P2.1）已接入盲测别名靶场与真实 `run_pentest_job`，支持 `--dry-run`、`--models`、`--run-mode`、`--max-budget-tokens` 等参数；`rsi/xss/baseline_v0.json` 在真实模型基线测量前仍为 `pending_measurement`。首轮 XSS RSI（P2.2 / STAGE-001）新增 `R5` 配对与 L2 回退载荷：修复前 `tp=4 fn=1`，修复后 `tp=5 fn=0 fp=0 tn=5`，`--compare` 门禁通过。
 - L0 导入（P2.3）：`--rscan-file <rscan.json|jsonl>` 可将 rscan 探针结果脱敏为 `rscan-NNN` 种子样本并入 `samples`，query/fragment 中的 payload 会被剥离，并支持 `--allow-host` 范围过滤。
+- 第二个插件（P2.4）：`--profile sqli` 注册 `hunt-sqli/SKILL.md` + `SqliVerifier`（稳定 control + 布尔 true/false 差分，`layer=L2_diff`）；`benchmarks/sqli_lab.py` 2 对 regression、`benchmarks/sqli_eval.py --mode verifier --split regression` 实测 `tp=2 fn=0 fp=0 tn=2`；`rsi/sqli/` 为待测骨架，未改动 `engine.py`/`t3_bridge.py`/`guardrail.py`。
 
 ## 安装与验证
 

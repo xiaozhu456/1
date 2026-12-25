@@ -37,3 +37,15 @@
   - 按 `(method, url)` 去重并稳定编号 `rscan-001...`。
 - `loop_pentest/cli.py` 新增 `--rscan-file`（可重复），`_resolve_inputs()` 将其与 `--url/--samples-file/--flows-file/--har` 并列合入 `samples`，并更新缺输入错误提示。
 - 验证：新增 `tests/test_l0_import.py` 3 项通过（0.04s）：JSON 导入剥离/去重/范围过滤/编号；JSONL + 通配主机过滤；CLI 接受 `--rscan-file` 且 `--dry-run` 零模型调用输出 `rscan-001/002`。
+
+## P2.4 第二个插件：SQLi（4 件套复制，未改动引擎/护栏）
+
+- 状态：已完成，随本功能提交。
+- 依据手册 6.1/6.3 的 4 件套契约复制第二个漏洞插件；**未修改 `loop_pentest/engine.py`、`loop_pentest/t3_bridge.py`、`loop_pentest/guardrail.py`**。
+- 4 件套：
+  - 技能：`skills/hunt-sqli/SKILL.md`（与全局 `~/.agents/skills/hunt-sqli/SKILL.md` 同步，44 行 ≤120，SHA-256 `db93a6b0...`）。
+  - 验证器：`loop_pentest/verifiers/sqli_verifier.py` 实现 `BaseVulnVerifier` 同签名（`verify(finding, known_routes, *, requester, allowed_hosts)`）；先重复 control 校验稳定性，再按参数原值形态生成数字/字符串布尔 true/false 差分（`AND 1=1` vs `AND 1=2` / `' AND '1'='1` vs `' AND '1'='2`），只有 true 匹配稳定 control 且 true≠false 才判 `confirmed`；相同判 `negative(parameterized)`；true≠false 但不匹配 control 判 `candidate`；`layer=L2_diff`、`canary=sqli_probe_<8hex>`、`X-POC-Actor: hunter`、证据脱敏。
+  - 配对基准：`benchmarks/sqli_lab.py` 纯标准库本地服务提供 2 对 regression（Q1 数字拼接 vs 强转、Q2 字符串拼接 vs 参数化）；`benchmarks/sqli_eval.py` 复用共享门禁 `benchmarks/eval_gate.py`（`xss_eval` 也改为复用同一门禁）。
+  - RSI 骨架：`rsi/sqli/{staging.md,changelog.md,baseline_v0.json}`（`pending_measurement`）。
+  - 注册：`loop_pentest/verifiers/registry.py` 注册 `sqli -> SQLi / SqliVerifier / hunt-sqli/SKILL.md`。
+- 验证：`tests/test_sqli_plugin.py` 4 项通过（4.08s）：paired regression 全对、registry/profile 可解析、`run_pentest_job(profile="sqli")` 引擎自动分派 `SqliVerifier` 并写独立证据文件、CLI 退出 0；`python -m benchmarks.sqli_eval --mode verifier --split regression` 实测 `tp=2 fn=0 fp=0 tn=2 unresolved=0`（约 1.44s，0 LLM token）。

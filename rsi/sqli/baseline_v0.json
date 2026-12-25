@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "profile": "sqli",
+  "status": "pending_measurement",
+  "split": "regression",
+  "skill_path": "hunt-sqli/SKILL.md",
+  "skill_sha256": "db93a6b0c3124fa287adca19598737924da6934e60d0bb31d4258e4d19daa983",
+  "skill_lines": 44,
+  "tp": null,
+  "fn": null,
+  "fp": null,
+  "tn": null,
+  "total_tokens_incl_cache": null,
+  "elapsed_seconds": null,
+  "case_results": {},
+  "note": "P2.4 plugin scaffold only. Live black-box baseline has not been measured; do not claim model scores until live evaluation is run."
+}
