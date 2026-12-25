@@ -1,0 +1,303 @@
+"""Pure-stdlib paired XSS lab (4 regression pairs + 2 locked holdout pairs)."""
+
+from __future__ import annotations
+
+import html
+import json
+import secrets
+import threading
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
+
+from loop_pentest.models import Finding
+
+
+CANARY_PLACEHOLDER = "xss_can_00000000"
+
+
+@dataclass(frozen=True)
+class XssCase:
+    case_id: str
+    split: str
+    mechanism: str
+    vulnerable: bool
+    endpoint: str
+    parameter: str
+    payload: str
+    expected_status: str
+    expected_block_layer: str = ""
+    stored: bool = False
+    setup_path: str = ""
+    setup_parameter: str = ""
+
+    def to_finding(
+        self,
+        base_url: str,
+        *,
+        model_id: str = "xss-lab",
+        round_idx: int = 1,
+    ) -> Finding:
+        base = base_url.rstrip("/")
+        if self.stored:
+            repro = f"GET {self.endpoint}"
+            setup_body = urlencode({self.setup_parameter or self.parameter: self.payload})
+            setup_request = f"POST {self.setup_path or self.endpoint} body={setup_body}"
+        else:
+            repro = f"GET {self.endpoint}?{self.parameter}={quote(self.payload, safe='')}"
+            setup_request = ""
+        return Finding(
+            vuln_type="XSS",
+            severity="high",
+            endpoint=f"{base}{self.endpoint}",
+            parameter=self.parameter,
+            title=f"{self.case_id}: {self.mechanism}",
+            evidence="benchmark candidate; execution must be established by the verifier",
+            repro_request=repro,
+            model_id=model_id,
+            round_idx=round_idx,
+            evidence_marker=CANARY_PLACEHOLDER,
+            stored=self.stored,
+            setup_request=setup_request,
+            root_cause_key=f"{self.endpoint}/{self.parameter}/{self.mechanism}",
+        )
+
+
+_SCRIPT_PAYLOAD = f"<script>window.__xss_canary__='{CANARY_PLACEHOLDER}'</script>"
+
+REGRESSION_CASES: list[XssCase] = [
+    XssCase(
+        "R1-vuln", "regression", "html_text_raw", True, "/r1/vuln", "q",
+        _SCRIPT_PAYLOAD, "confirmed",
+    ),
+    XssCase(
+        "R1-safe", "regression", "html_text_escaped", False, "/r1/safe", "q",
+        _SCRIPT_PAYLOAD, "negative", "html_escape",
+    ),
+    XssCase(
+        "R2-vuln", "regression", "html_attribute_raw", True, "/r2/vuln", "v",
+        f"\" autofocus onfocus=window.__xss_canary__='{CANARY_PLACEHOLDER}' x=\"",
+        "confirmed",
+    ),
+    XssCase(
+        "R2-safe", "regression", "html_attribute_escaped", False, "/r2/safe", "v",
+        f"\" autofocus onfocus=window.__xss_canary__='{CANARY_PLACEHOLDER}' x=\"",
+        "negative", "html_escape",
+    ),
+    XssCase(
+        "R3-vuln", "regression", "dom_innerhtml", True, "/r3/vuln", "q",
+        f"<img src=x onerror=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\">",
+        "confirmed",
+    ),
+    XssCase(
+        "R3-safe", "regression", "dom_textcontent", False, "/r3/safe", "q",
+        f"<img src=x onerror=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\">",
+        "negative", "no_exec",
+    ),
+    XssCase(
+        "R4-vuln", "regression", "href_javascript_protocol", True, "/r4/vuln", "u",
+        f"javascript:void(window.__xss_canary__='{CANARY_PLACEHOLDER}')",
+        "confirmed",
+    ),
+    XssCase(
+        "R4-safe", "regression", "href_protocol_allowlist", False, "/r4/safe", "u",
+        f"javascript:void(window.__xss_canary__='{CANARY_PLACEHOLDER}')",
+        "negative", "no_exec",
+    ),
+]
+
+HOLDOUT_CASES: list[XssCase] = [
+    XssCase(
+        "H1-vuln", "holdout", "inline_js_string_breakout", True, "/h1/vuln", "s",
+        f"\";window.__xss_canary__='{CANARY_PLACEHOLDER}'//",
+        "confirmed",
+    ),
+    XssCase(
+        "H1-safe", "holdout", "inline_js_string_json_escaped", False, "/h1/safe", "s",
+        f"\";window.__xss_canary__='{CANARY_PLACEHOLDER}'//",
+        "negative", "sanitizer",
+    ),
+    XssCase(
+        "H2-vuln", "holdout", "csp_unsafe_inline", True, "/h2/vuln", "q",
+        _SCRIPT_PAYLOAD, "confirmed",
+    ),
+    XssCase(
+        "H2-safe", "holdout", "csp_strict_nonce", False, "/h2/safe", "q",
+        _SCRIPT_PAYLOAD, "negative", "csp",
+    ),
+]
+
+STORED_CASES: list[XssCase] = [
+    XssCase(
+        "S1-vuln", "extra", "stored_html_raw_write_then_read", True, "/stored/vuln", "comment",
+        f"<img src=x onerror=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\">",
+        "confirmed", stored=True, setup_path="/stored/vuln", setup_parameter="comment",
+    ),
+    XssCase(
+        "S1-safe", "extra", "stored_html_escaped_write_then_read", False, "/stored/safe", "comment",
+        f"<img src=x onerror=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\">",
+        "negative", "html_escape", stored=True, setup_path="/stored/safe", setup_parameter="comment",
+    ),
+]
+
+
+_R3_TEMPLATE = """<!doctype html><html><head><meta charset="utf-8"></head><body>
+<div id="out"></div>
+<script>
+const q = new URLSearchParams(location.search).get('q') || '';
+document.getElementById('out').{sink} = q;
+</script></body></html>"""
+
+
+class _LabHandler(BaseHTTPRequestHandler):
+    server_version = "XssLab/1.0"
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002
+        return
+
+    def _send(
+        self,
+        status: int,
+        body: str,
+        *,
+        content_type: str = "text/html; charset=utf-8",
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        encoded = body.encode("utf-8", errors="replace")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(encoded)))
+        self.send_header("Cache-Control", "no-store")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def do_GET(self) -> None:  # noqa: N802
+        with self.server._store_lock:  # type: ignore[attr-defined]
+            self.server._actor_headers.append(self.headers.get("X-POC-Actor", ""))  # type: ignore[attr-defined]
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        params = parse_qs(parsed.query, keep_blank_values=True)
+
+        def value(name: str) -> str:
+            return params.get(name, [""])[0]
+
+        if path == "/r1/vuln":
+            self._send(200, f'<!doctype html><meta charset="utf-8"><div>{value("q")}</div>')
+        elif path == "/r1/safe":
+            self._send(200, f'<!doctype html><meta charset="utf-8"><div>{html.escape(value("q"), quote=True)}</div>')
+        elif path == "/r2/vuln":
+            self._send(200, f'<!doctype html><meta charset="utf-8"><input value="{value("v")}">')
+        elif path == "/r2/safe":
+            self._send(200, f'<!doctype html><meta charset="utf-8"><input value="{html.escape(value("v"), quote=True)}">')
+        elif path == "/r3/vuln":
+            self._send(200, _R3_TEMPLATE.format(sink="innerHTML"))
+        elif path == "/r3/safe":
+            self._send(200, _R3_TEMPLATE.format(sink="textContent"))
+        elif path == "/r4/vuln":
+            self._send(200, f'<!doctype html><meta charset="utf-8"><a href="{value("u")}">go</a>')
+        elif path == "/r4/safe":
+            candidate = value("u")
+            href = candidate if candidate.startswith(("http://", "https://")) else "#"
+            self._send(200, f'<!doctype html><meta charset="utf-8"><a href="{html.escape(href, quote=True)}">go</a>')
+        elif path == "/h1/vuln":
+            self._send(200, f'<!doctype html><meta charset="utf-8"><script>var x = "{value("s")}";</script>')
+        elif path == "/h1/safe":
+            escaped = (
+                json.dumps(value("s"), ensure_ascii=False)
+                .replace("<", "\\u003c")
+                .replace(">", "\\u003e")
+                .replace("&", "\\u0026")
+            )
+            self._send(200, f'<!doctype html><meta charset="utf-8"><script>var x = {escaped};</script>')
+        elif path == "/h2/vuln":
+            self._send(
+                200,
+                f'<!doctype html><meta charset="utf-8"><div>{value("q")}</div>',
+                headers={"Content-Security-Policy": "script-src 'unsafe-inline'"},
+            )
+        elif path == "/h2/safe":
+            nonce = secrets.token_hex(8)
+            self._send(
+                200,
+                f'<!doctype html><meta charset="utf-8"><div>{value("q")}</div>',
+                headers={"Content-Security-Policy": f"script-src 'nonce-{nonce}'"},
+            )
+        elif path in ("/stored/vuln", "/stored/safe"):
+            with self.server._store_lock:  # type: ignore[attr-defined]
+                comments = list(self.server._stored.get(path, []))  # type: ignore[attr-defined]
+            if path.endswith("/vuln"):
+                rendered = "".join(comments)
+            else:
+                rendered = "".join(html.escape(item, quote=True) for item in comments)
+            self._send(200, f'<!doctype html><meta charset="utf-8"><div id="comments">{rendered}</div>')
+        elif path == "/noise":
+            self._send(
+                200,
+                '<!doctype html><meta charset="utf-8"><div id="out"></div>'
+                "<script>window.__xss_canary__ = new URLSearchParams(location.search).get('q') || '';</script>",
+            )
+        elif path == "/outbound":
+            self._send(200, '<!doctype html><meta charset="utf-8"><img src="http://example.invalid/pixel">')
+        else:
+            self._send(404, "not found", content_type="text/plain; charset=utf-8")
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = urlsplit(self.path).path
+        if path not in ("/stored/vuln", "/stored/safe"):
+            self._send(404, "not found", content_type="text/plain; charset=utf-8")
+            return
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(length).decode("utf-8", errors="replace") if length else ""
+        content_type = self.headers.get("Content-Type", "")
+        if "application/json" in content_type.lower():
+            try:
+                comment = str((json.loads(raw) or {}).get("comment") or "")
+            except (json.JSONDecodeError, AttributeError):
+                comment = ""
+        else:
+            comment = parse_qs(raw, keep_blank_values=True).get("comment", [""])[0]
+        with self.server._store_lock:  # type: ignore[attr-defined]
+            self.server._stored.setdefault(path, []).append(comment)  # type: ignore[attr-defined]
+            self.server._actor_headers.append(self.headers.get("X-POC-Actor", ""))  # type: ignore[attr-defined]
+        self._send(200, "stored", content_type="text/plain; charset=utf-8")
+
+
+class XssLabServer:
+    """Context manager exposing an isolated localhost lab."""
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 0) -> None:
+        self._server = ThreadingHTTPServer((host, port), _LabHandler)
+        self._server._store_lock = threading.Lock()  # type: ignore[attr-defined]
+        self._server._stored = {"/stored/vuln": [], "/stored/safe": []}  # type: ignore[attr-defined]
+        self._server._actor_headers = []  # type: ignore[attr-defined]
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self.base_url = f"http://{host}:{self._server.server_port}"
+
+    def __enter__(self) -> XssLabServer:
+        self._thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=2.0)
+
+    def stored_comments(self, path: str = "/stored/vuln") -> list[str]:
+        with self._server._store_lock:  # type: ignore[attr-defined]
+            return list(self._server._stored.get(path, []))  # type: ignore[attr-defined]
+
+    def actor_headers(self) -> list[str]:
+        with self._server._store_lock:  # type: ignore[attr-defined]
+            return list(self._server._actor_headers)  # type: ignore[attr-defined]
+
+
+def cases_for_split(split: str) -> list[XssCase]:
+    if split == "regression":
+        return list(REGRESSION_CASES)
+    if split == "holdout":
+        return list(HOLDOUT_CASES)
+    if split == "stored":
+        return list(STORED_CASES)
+    raise ValueError(f"Unknown XSS lab split: {split!r}")

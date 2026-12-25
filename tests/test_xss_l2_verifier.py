@@ -1,0 +1,222 @@
+"""P1.2: real Chromium L2 verification, stored chain, CSP, non-DOM and cleanup."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import quote
+
+from benchmarks.xss_lab import (
+    CANARY_PLACEHOLDER,
+    HOLDOUT_CASES,
+    REGRESSION_CASES,
+    STORED_CASES,
+    XssCase,
+    XssLabServer,
+)
+from loop_pentest import Finding, GuardrailGateway, ScopePolicy, UrllibTransport
+from loop_pentest.verifiers.xss_verifier import XssVerifier, classify_xss_execution
+
+
+def _verify_case(case: XssCase, lab: XssLabServer, verifier: XssVerifier | None = None):
+    gateway = GuardrailGateway(
+        ScopePolicy(allowed_hosts=("127.0.0.1",), max_qps=1000),
+        UrllibTransport(timeout_seconds=5.0),
+    )
+    return (verifier or XssVerifier()).verify(
+        case.to_finding(lab.base_url),
+        {lab.base_url},
+        requester=gateway,
+        allowed_hosts=("127.0.0.1",),
+    )
+
+
+class TestXssL2Verifier(unittest.TestCase):
+    def test_regression_pairs_execute_only_on_vulnerable_pages(self) -> None:
+        with XssLabServer() as lab:
+            for case in REGRESSION_CASES:
+                with self.subTest(case=case.case_id):
+                    result = _verify_case(case, lab)
+                    self.assertEqual(result.status, case.expected_status, result.reason)
+                    self.assertEqual(result.layer, "L2_browser")
+                    self.assertRegex(result.canary, r"^xss_can_[0-9a-f]{8}$")
+                    if case.vulnerable:
+                        self.assertTrue(result.payload_triggered)
+                        self.assertFalse(result.control_triggered)
+                        self.assertIn(result.canary, result.raw_evidence)
+                    else:
+                        self.assertFalse(result.payload_triggered)
+                        self.assertFalse(result.control_triggered)
+                        if case.expected_block_layer:
+                            self.assertEqual(result.block_layer, case.expected_block_layer)
+            self.assertTrue(lab.actor_headers())
+            self.assertTrue(all(value == "hunter" for value in lab.actor_headers()))
+
+    def test_holdout_csp_vulnerable_and_strict_nonce_safe(self) -> None:
+        cases = {case.case_id: case for case in HOLDOUT_CASES}
+        with XssLabServer() as lab:
+            vulnerable = _verify_case(cases["H2-vuln"], lab)
+            self.assertEqual(vulnerable.status, "confirmed", vulnerable.reason)
+            self.assertTrue(vulnerable.payload_triggered)
+            self.assertEqual(vulnerable.block_layer, "")
+
+            safe = _verify_case(cases["H2-safe"], lab)
+            self.assertEqual(safe.status, "negative", safe.reason)
+            self.assertEqual(safe.block_layer, "csp")
+            self.assertFalse(safe.payload_triggered)
+            self.assertTrue(safe.csp_violations)
+            self.assertTrue(any("script-src" in item for item in safe.csp_violations))
+
+    def test_stored_post_then_fresh_context_get_confirms_and_safe_is_escaped(self) -> None:
+        cases = {case.case_id: case for case in STORED_CASES}
+        with XssLabServer() as lab:
+            vulnerable = _verify_case(cases["S1-vuln"], lab)
+            self.assertEqual(vulnerable.status, "confirmed", vulnerable.reason)
+            self.assertTrue(vulnerable.payload_triggered)
+            self.assertFalse(vulnerable.control_triggered)
+            comments = lab.stored_comments("/stored/vuln")
+            self.assertEqual(len(comments), 2)
+            self.assertTrue(comments[0].startswith("ctrl_"))
+            self.assertIn(vulnerable.canary, comments[1])
+            self.assertNotIn(CANARY_PLACEHOLDER, comments[1])
+
+            safe = _verify_case(cases["S1-safe"], lab)
+            self.assertEqual(safe.status, "negative", safe.reason)
+            self.assertEqual(safe.block_layer, "html_escape")
+            self.assertFalse(safe.payload_triggered)
+
+    def test_control_noise_forces_candidate_even_when_payload_also_triggers(self) -> None:
+        with XssLabServer() as lab:
+            finding = Finding(
+                vuln_type="XSS",
+                severity="high",
+                endpoint=f"{lab.base_url}/noise",
+                parameter="q",
+                title="noise fixture",
+                evidence="app itself writes the marker",
+                repro_request=(
+                    f"GET /noise?q={quote(f'<script>window.__xss_canary__=\"{CANARY_PLACEHOLDER}\"</script>', safe='')}"
+                ),
+                model_id="test-model",
+                round_idx=1,
+                evidence_marker=CANARY_PLACEHOLDER,
+            )
+            gateway = GuardrailGateway(
+                ScopePolicy(allowed_hosts=("127.0.0.1",), max_qps=1000),
+                UrllibTransport(timeout_seconds=5.0),
+            )
+            result = XssVerifier().verify(
+                finding,
+                {lab.base_url},
+                requester=gateway,
+                allowed_hosts=("127.0.0.1",),
+            )
+        self.assertEqual(result.status, "candidate")
+        self.assertTrue(result.control_triggered)
+        self.assertIn("control context also triggered", result.reason)
+
+    def test_cross_origin_subresource_is_aborted_by_route_guard(self) -> None:
+        with XssLabServer() as lab:
+            finding = Finding(
+                vuln_type="XSS",
+                severity="high",
+                endpoint=f"{lab.base_url}/outbound",
+                parameter="q",
+                title="outbound fixture",
+                evidence="candidate",
+                repro_request=f"GET /outbound?q={CANARY_PLACEHOLDER}",
+                model_id="test-model",
+                round_idx=1,
+                evidence_marker=CANARY_PLACEHOLDER,
+            )
+            gateway = GuardrailGateway(
+                ScopePolicy(allowed_hosts=("127.0.0.1",), max_qps=1000),
+                UrllibTransport(timeout_seconds=5.0),
+            )
+            result = XssVerifier().verify(
+                finding,
+                {lab.base_url},
+                requester=gateway,
+                allowed_hosts=("127.0.0.1",),
+            )
+        self.assertEqual(result.status, "negative")
+        self.assertEqual(result.block_layer, "no_exec")
+        self.assertIn("blocked_requests:", result.raw_evidence)
+        self.assertIn("http://example.invalid/pixel", result.raw_evidence)
+
+    def test_missing_playwright_degrades_to_l1_candidate_not_confirmed(self) -> None:
+        case = REGRESSION_CASES[0]
+        with XssLabServer() as lab:
+            with patch.dict(sys.modules, {"playwright": None, "playwright.sync_api": None}):
+                result = _verify_case(case, lab)
+        self.assertEqual(result.status, "candidate")
+        self.assertEqual(result.layer, "L1_http")
+        self.assertEqual(result.block_layer, "env_unavailable")
+        self.assertFalse(result.payload_triggered)
+        self.assertIn("env_unavailable", result.reason)
+
+    def test_non_dom_classification_contract(self) -> None:
+        self.assertEqual(
+            classify_xss_execution(
+                payload_triggered=True,
+                dom_marker="",
+                dialog_messages=["xss_can_12345678"],
+                content_type="text/html",
+            ),
+            "confirmed_non_dom",
+        )
+        self.assertEqual(
+            classify_xss_execution(
+                payload_triggered=True,
+                dom_marker="",
+                dialog_messages=[],
+                content_type="application/pdf",
+            ),
+            "confirmed_non_dom",
+        )
+        self.assertEqual(
+            classify_xss_execution(
+                payload_triggered=True,
+                dom_marker="xss_can_12345678",
+                dialog_messages=[],
+                content_type="text/html",
+            ),
+            "confirmed",
+        )
+        self.assertIsNone(
+            classify_xss_execution(
+                payload_triggered=False,
+                dom_marker="",
+                dialog_messages=[],
+                content_type="text/html",
+            )
+        )
+
+    def test_browser_verification_leaves_no_new_profile_directories(self) -> None:
+        def profiles() -> set[str]:
+            temp = Path(tempfile.gettempdir())
+            return {
+                item.name
+                for item in temp.iterdir()
+                if item.is_dir()
+                and (
+                    item.name.startswith("playwright_chromiumdev_profile-")
+                    or item.name.startswith("playwright-artifacts-")
+                    or item.name.startswith("hs_profile_")
+                )
+            }
+
+        before = profiles()
+        with XssLabServer() as lab:
+            result = _verify_case(REGRESSION_CASES[0], lab)
+            self.assertEqual(result.status, "confirmed", result.reason)
+        after = profiles()
+        self.assertEqual(after - before, set())
+
+
+if __name__ == "__main__":
+    unittest.main()
+
