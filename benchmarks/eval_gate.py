@@ -7,11 +7,38 @@ from typing import Any
 _CONFIRMED = {"confirmed", "confirmed_non_dom"}
 
 
+def _case_count(eval_data: dict[str, Any]) -> int:
+    results = eval_data.get("case_results")
+    if isinstance(results, dict) and results:
+        return len(results)
+    return int(eval_data.get("tp") or 0) + int(eval_data.get("fn") or 0) + int(eval_data.get("fp") or 0) + int(eval_data.get("tn") or 0)
+
+
+def _uncached_plus_out(eval_data: dict[str, Any]) -> float | None:
+    cost = (eval_data.get("job_summary") or {}).get("cost") if isinstance(eval_data.get("job_summary"), dict) else None
+    if not isinstance(cost, dict):
+        return None
+    if "worker_uncached_in" not in cost and "worker_out" not in cost:
+        return None
+    return float(cost.get("worker_uncached_in") or 0) + float(cost.get("worker_out") or 0)
+
+
+def _infer_change_scope(old: dict[str, Any], new: dict[str, Any], explicit: str | None) -> str:
+    if explicit in ("code", "skill", "mixed"):
+        return explicit
+    old_sha = str(old.get("skill_sha256") or "")
+    new_sha = str(new.get("skill_sha256") or "")
+    if old_sha and new_sha:
+        return "skill" if old_sha != new_sha else "code"
+    return "unknown"
+
+
 def compare_evals(
     old: dict[str, Any],
     new: dict[str, Any],
     *,
     allow_neutral_refactor: bool = False,
+    change_scope: str | None = None,
 ) -> dict[str, Any]:
     """AND-gate: no old confirmed true positive lost, no new FP, and real improvement."""
     old_tp = int(old.get("tp") or 0)
@@ -35,18 +62,31 @@ def compare_evals(
 
     old_tokens = old.get("total_tokens_incl_cache")
     new_tokens = new.get("total_tokens_incl_cache")
+    old_n = _case_count(old)
+    new_n = _case_count(new)
     token_reduction_pct = 0.0
+    token_per_case_delta_pct = 0.0
+    uncached_out_per_case_delta_pct = 0.0
     token_improved = False
     if (
         isinstance(old_tokens, (int, float))
         and isinstance(new_tokens, (int, float))
         and old_tokens > 0
         and new_tokens >= 0
-        and new_tp == old_tp
-        and new_fp == old_fp
     ):
-        token_reduction_pct = round((old_tokens - new_tokens) / old_tokens * 100.0, 2)
-        token_improved = new_tokens <= old_tokens * 0.85
+        if old_n > 0 and new_n > 0:
+            old_pc = old_tokens / old_n
+            new_pc = new_tokens / new_n
+            token_per_case_delta_pct = round((new_pc - old_pc) / old_pc * 100.0, 2)
+        if new_tp == old_tp and new_fp == old_fp:
+            token_reduction_pct = round((old_tokens - new_tokens) / old_tokens * 100.0, 2)
+            token_improved = new_tokens <= old_tokens * 0.85
+    old_uo = _uncached_plus_out(old)
+    new_uo = _uncached_plus_out(new)
+    if old_uo and new_uo is not None and old_n > 0 and new_n > 0:
+        old_uo_pc = old_uo / old_n
+        new_uo_pc = new_uo / new_n
+        uncached_out_per_case_delta_pct = round((new_uo_pc - old_uo_pc) / old_uo_pc * 100.0, 2)
 
     old_lines = old.get("skill_lines")
     new_lines = new.get("skill_lines")
@@ -74,6 +114,7 @@ def compare_evals(
     passed = not reasons
     return {
         "passed": passed,
+        "change_scope": _infer_change_scope(old, new, change_scope),
         "old_tp": old_tp,
         "new_tp": new_tp,
         "old_fp": old_fp,
@@ -82,6 +123,8 @@ def compare_evals(
         "lost_case_ids": lost_case_ids,
         "improvements": improvements,
         "token_reduction_pct": token_reduction_pct,
+        "token_per_case_delta_pct": token_per_case_delta_pct,
+        "uncached_out_per_case_delta_pct": uncached_out_per_case_delta_pct,
         "allow_neutral_refactor": allow_neutral_refactor,
         "reasons": reasons,
     }

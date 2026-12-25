@@ -97,8 +97,6 @@ class TestP0ProfilePassthrough(unittest.TestCase):
                             "6",
                             "--max-seconds-per-sample",
                             "180",
-                            "--clues-file",
-                            r"C:\tmp\clues.jsonl",
                             "--models",
                             "magic/model:1",
                             "--max-retries",
@@ -116,7 +114,6 @@ class TestP0ProfilePassthrough(unittest.TestCase):
         self.assertEqual(config.max_budget_tokens, 300000)
         self.assertEqual(config.max_rounds_per_sample, 6)
         self.assertEqual(config.max_seconds_per_sample, 180.0)
-        self.assertEqual(str(config.clues_file), r"C:\tmp\clues.jsonl")
 
     def test_dry_run_profile_default_and_explicit_override(self) -> None:
         default_skill = str(get_plugin("xss").default_skill)

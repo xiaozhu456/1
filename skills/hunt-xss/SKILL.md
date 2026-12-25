@@ -64,7 +64,7 @@ XSS 的本质不是背 Payload 绕过过滤，而是证明：**攻击者可控�
 ## 在 pi 上的工具用法
 
 - 有 `browser_*` 时：导航 → 载入唯一 canary → 读 `browser_console` / `browser_execute_js`（`window.__xss_canary__` 与 DOM）→ 对照输入复测 → 弹窗用 `browser_handle_dialog` → 结束清理自建数据。
-- 无浏览器工具时（如 `guarded-extension` 的 `http_probe`）：用 `http_probe` 完成差分探针与最小 canary 实验，交由外置确定性浏览器验证器复核；**不要**自己把“响应里出现字符串”写成 `confirmed`。
+- 在 `guarded-extension` 下优先用 **`browser_open`** 实时查看渲染后 DOM/console/CSP，构造好 PoC 后当场调 **`submit_poc`**（结构化 JSON：`read_request` / 可选 `setup_request` / `parameter` / `canary_marker`）拿权威执行或阻断结论；若白名单只允许固定字面量（如 `alert(1)`）则标 `candidate` + `block_layer: policy_literal_only`。**不要**把“响应里出现字符串”写成 `confirmed`。
 
 ## 常见误判（严禁）
 

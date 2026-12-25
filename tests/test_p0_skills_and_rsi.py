@@ -68,13 +68,11 @@ class TestP0SkillsAndRsiSkeleton(unittest.TestCase):
     def test_rsi_skeleton_is_present_and_worker_default_is_runtime_only(self) -> None:
         rsi = REPO_ROOT / "rsi"
         for relative in (
-            "clues.jsonl",
             "xss/staging.md",
             "xss/changelog.md",
             "xss/baseline_v0.json",
         ):
             self.assertTrue((rsi / relative).is_file(), relative)
-        self.assertEqual((rsi / "clues.jsonl").read_text(encoding="utf-8"), "")
         staging = (rsi / "xss" / "staging.md").read_text(encoding="utf-8")
         changelog = (rsi / "xss" / "changelog.md").read_text(encoding="utf-8")
         self.assertIn("pending", staging)
