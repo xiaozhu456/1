@@ -55,9 +55,16 @@ class TestXssL2Verifier(unittest.TestCase):
             self.assertTrue(lab.actor_headers())
             self.assertTrue(all(value == "hunter" for value in lab.actor_headers()))
 
-    def test_holdout_csp_vulnerable_and_strict_nonce_safe(self) -> None:
+    def test_holdout_csp_and_inline_js_string_breakout(self) -> None:
         cases = {case.case_id: case for case in HOLDOUT_CASES}
         with XssLabServer() as lab:
+            h1_vulnerable = _verify_case(cases["H1-vuln"], lab)
+            self.assertEqual(h1_vulnerable.status, "confirmed", h1_vulnerable.reason)
+            h1_safe = _verify_case(cases["H1-safe"], lab)
+            self.assertEqual(h1_safe.status, "negative", h1_safe.reason)
+            self.assertEqual(h1_safe.block_layer, "sanitizer")
+            self.assertFalse(h1_safe.payload_triggered)
+
             vulnerable = _verify_case(cases["H2-vuln"], lab)
             self.assertEqual(vulnerable.status, "confirmed", vulnerable.reason)
             self.assertTrue(vulnerable.payload_triggered)
@@ -219,4 +226,3 @@ class TestXssL2Verifier(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

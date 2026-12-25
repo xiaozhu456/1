@@ -32,6 +32,16 @@
 - 账单：`t3_bridge.py` 将 `max_budget_tokens / max_rounds_per_sample / max_seconds_per_sample` 真正传入 `BudgetPolicy`，`summary.json` 保留旧顶层字段并新增 `status`、`skill_sha256`、`findings{raw,unique,confirmed,confirmed_non_dom,candidate,negative}`、`verifier{pass,fail,downgraded,uncached_in,out,cache_read}`、`cost{worker_uncached_in,worker_out,worker_cache_read,total_tokens_incl_cache,elapsed_seconds,tool_errors}`、`safety{guardrail_blocks,expired_sessions,cleaned_resources,temp_profiles_leaked}`、`stop_reasons`。`temp_profiles_leaked` 由运行前后 Temp profile 快照差集实测。
 - 验证：`tests/test_engine_guardrails.py` 10 项通过（70% checkpoint、100% 硬熔断不进入下一入口、单入口轮次/时长/停滞切换、每轮落盘强降级、重复证据文件降级、verifier cacheRead 记账、`run_pentest_job` 真实 XssVerifier→confirmed→独立证据文件、完整账单 1000+120+800=1920 tokens、skill 哈希）。既有 `test_loop_pentest.py` 6、`test_m1_m4_hardening.py` 5、`test_t3_omo.py` 4、`test_p0_*.py` 15、`test_xss_l1_verifier.py` 8 项通过；L1 测试显式 `browser_enabled=False` 保持纯 L1 断言。
 
+## P1.4 XSS 配对评估与 `--compare` 门禁
+
+- 状态：已完成，随本功能提交。
+- 新增 `benchmarks/xss_eval.py`：`--mode verifier --split regression|holdout|stored` 逐例调用真实 `XssVerifier`，输出 `tp/fn/fp/tn/unresolved`、`case_results`、`case_expectations`、`case_details`、耗时与 token 字段；正样本必须 `confirmed/confirmed_non_dom`，负样本 `confirmed*` 记 FP、`negative` 记 TN、其余候选记 unresolved，CLI 仅在零误报/漏报/unresolved 时返回 0。
+- `compare_evals()` AND 门禁：`old_tp_lost==0`、`new_fp<=old_fp`，且至少满足召回提升、误报下降、同分下 `total_tokens_incl_cache` 下降 ≥15%、或显式 `--allow-neutral-refactor` 且技能行数净减少且分数不降；不满足返回退出码 1 并列出原因。`--mode live` 明示 `live_mode_pending_p2`、退出 2，未伪造任何模型分数。
+- 门禁自测发现并修复 `_contains_raw_payload()`：JSON/JS 字符串中 `\"` 的引号后仍可匹配原始 payload 子串，导致 H1-safe 被误判 raw reflection candidate；现要求首个语法字符不被反斜杠转义，H1-safe 正确归 `negative(sanitizer)`，H1-vuln 仍 confirmed。regression 与 stored 结果不受影响。
+- 实测结果（最终代码重跑）：regression `tp=4 fn=0 fp=0 tn=4 unresolved=0`，约 35.99s，`total_tokens_incl_cache=0`；结果写入 `rsi/xss/verifier_regression_v1.json`。holdout `tp=2 fn=0 fp=0 tn=2 unresolved=0`（H2-safe=`negative(csp)`，H1-safe=`negative(sanitizer)`）；stored `tp=1 fn=0 fp=0 tn=1 unresolved=0`。
+- `rsi/xss/changelog.md` 追加 P1 自检记录；`baseline_v0.json` 仍为 `pending_measurement`，不冒充 live 模型基线，也未晋升任何 SKILL 候选。
+- 验证：`tests/test_xss_eval.py` 8 项通过（等分无改进拒绝、旧 TP 丢失拒绝、新增 FP 拒绝、召回提升/误报下降通过、token 15% 门槛、neutral refactor 显式开关、CLI 退出码、真实 verifier regression 精确指标）；`tests/test_xss_l2_verifier.py` 增补 H1-vuln/H1-safe 断言。
+
 ## 后续功能
 
-- P1.4：`xss_eval` / `--compare` 门禁与门禁回归。
+- P2：纯净黑盒 live 基线、首轮 XSS RSI、L0 探针导入与第二个插件。
