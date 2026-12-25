@@ -28,6 +28,7 @@
 - 全局技能在仓库 `skills/` 下有 Git 跟踪镜像；修改后需同步到 `C:\Users\admin\.agents\skills\` 供宿主加载。
 - 落盘证据契约：`Finding` 支持 `status / block_layer / root_cause_key / control_checked / setup_request / evidence_ref / stored`；每次落盘同时写 `findings.jsonl`（规范格式）与兼容的 `findings.json`。`confirmed` / `confirmed_non_dom` 缺唯一 canary、未跑对照、存储型缺前置请求或证据文件缺失/为空/越出 `evidence/` 时，序列化层强制降为 `candidate` 并在 `evidence` 记录原因。
 - `rsi/xss/` 已建骨架（`staging.md`、`changelog.md`、`baseline_v0.json`、空的 `rsi/clues.jsonl`）；基线状态为 `pending_measurement`，未声称任何分数。`hunt-core/core.md` 71 行（≤80），仓库镜像与宿主全局副本一致。
+- 验证器底座（P1.1）：`loop_pentest.verifiers` 提供 `VerifyResult` 与 `BaseVulnVerifier`；`GuardrailGateway.send_detailed()` 返回状态、正文与响应头；`XssVerifier` 的 L1 HTTP 快筛生成每轮唯一 canary、先跑无害对照，原始反射/无反射最高只判 `candidate`，非 HTML MIME、转义与仅标记残留分别记录 `block_layer`。Playwright L2 与引擎接入在后续 P1 功能继续落地。
 
 ## 安装与验证
 

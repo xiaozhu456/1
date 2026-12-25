@@ -586,3 +586,12 @@ description: "<漏洞类型>专项工作流：先读 ../hunt-core/core.md 的通
 - [x] **P0.3 证据强降级**：`Finding` 新字段全部向后兼容；`normalize_finding()` 在落盘层强制校验唯一 canary、对照组、存储型 `setup_request`、`evidence/` 内非空证据文件；`findings.jsonl` 与兼容 `findings.json` 双写，原因写入 `evidence`。
 - [x] **P0.4 技能与 RSI 骨架**：`core.md` 由 64 行增至 71 行（仅追加 7 行，≤80），全局副本与 `skills/` 镜像一致；`hunt-xss/SKILL.md` 保持 95 行并记录 SHA-256；`rsi/xss/` 三件套为明确待测占位（`pending_measurement`，无编造指标），`rsi/clues.jsonl` 为空。
 - **P0 结论**：四项代码/清理/文档工作均已分别提交；进入 P1 前执行总回归与残留检查。
+
+### P1 实施进展
+
+> 证据与测试明细见 [`p1_implementation_log.md`](./p1_implementation_log.md)。
+
+- [x] **P1.1 验证器契约与 XSS L1**：`VerifyResult` / `BaseVulnVerifier` 落地；`GuardrailGateway.send_detailed()` 保留响应头且兼容旧 `send()`；`xss` 注册 `XssVerifier`；L1 每次生成全新 canary、control-first、原始反射/无反射最高 `candidate`，转义/非 HTML MIME 可判 `negative`，存储型强制先写后读。
+- [ ] **P1.2 XSS L2 浏览器真执行**：独立 BrowserContext、唯一 canary、control 对照、存储链、CSP 结构化监听、非 DOM 分类、定向清理。
+- [ ] **P1.3 引擎硬护栏与账单**：单入口轮次/时长/无进展止损，70%/100% 预算熔断，每轮落盘断言，`summary.json` 全成本（含 cacheRead/verifier）。
+- [ ] **P1.4 配对基准与门禁**：4 对 regression + 2 对 holdout；`--mode verifier --split regression` 达标；`--compare` 拦截退化/新增误报。
