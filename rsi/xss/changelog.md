@@ -77,3 +77,23 @@
 - 自动门禁：PASS（`python -m benchmarks.xss_eval --compare rsi/xss/baseline_v0.json rsi/xss/live_v3_regression.json` → `passed=true, old_tp=3, new_tp=10, old_tp_lost=0, new_fp=0, recall=true`）。
 - 科学性备注：相对 `baseline_v0.json`，本轮同时变更了 Worker 策略（75 行 SKILL + `xss_probe.py` + XSS 运行时提示词）与验证器（STAGE-002 / 短 canary / `confirmed_non_dom` 修正）；其中 Worker 误报率大幅下降（`80% → 0%` on R1–R5、`7.7%` on R1–R13）、Worker 全量发现率 `13/13`、以及 `holdout` 实测 `2/2 TP, 0/2 FP` 为 Worker 侧净收益的直接证据。
 - 遗留 `candidate`（已写入 `staging.md` 作为 `STAGE-003`）：`R8-vuln`（注释闭合回退缺失 `-->` 前缀）、`R11-vuln`（实体编码括号场景下验证器回退含字面 `()`）、`R12-vuln`（长 canary 截断至 30 字节后缺短数字回退）。
+
+## Stage A（STAGE-003 复放秤契约 + 共享 Chromium + 早停 + 状态严重度修复）
+
+- 日期：2026-12-25。
+- 原则：冻结 `skills/hunt-xss/SKILL.md`（75 行）、`xss_probe.py`、`benchmarks/xss_lab.py`，仅改动验证器契约、调度复用与单测。
+- 改动摘要：
+  - `loop_pentest/verifiers/xss_verifier.py`：
+    - `_select_canary` 保持紧凑长度并区分带引号 hex 与无引号纯数字短 token（避免 `alert(123456)` 类场景出现 JS `ReferenceError`）；
+    - `_fallback_payloads` 保留原载荷结构特征（`-->` 注释闭合前缀、`&#40;`/`&#41;` 实体括号）；
+    - `_looks_truncated` 在回显仅剩原始前缀且无转义时补 1 次 26 字节纯数字短 canary 复放；
+    - `XssVerifier` 支持上下文管理器复用单个 Chromium 进程（每次检查仍建独立 `BrowserContext`）。
+  - `loop_pentest/engine.py`：批量验真时通过 `ExitStack` 复用上下文管理器验证器；同一 `sample.url` path 已有 `verified=True` 发现时跳过多余的 Captain 重试。
+  - `benchmarks/xss_eval.py`：`run_verifier_eval` 使用 `with XssVerifier(...) as verifier:`。
+  - `loop_pentest/state.py`：修复 `a3d955c` 引入的小回归——高危未验真重复观测不再替换已验真快照，但允许同步升级 `severity`（恢复 `test_dual_loop_state_isolation_rotation_dedup_and_guardrail` 全绿）。
+  - 单测补充：`tests/test_xss_probe.py`（无引号数字 canary / `-->` / `&#40;` / 截断检测）、`tests/test_loop_pentest.py`（已确认样本跳过 Captain 重试）。
+- 验证结果：
+  - 快测：`python -m pytest tests/test_xss_probe.py tests/test_loop_pentest.py tests/test_xss_live_eval.py tests/test_p0_finding_contract.py tests/test_engine_guardrails.py -q` → **40 passed, 11 subtests passed (8.97s)**。
+  - `rsi/xss/verifier_regression_v5.json`：`tp=13 fn=0 fp=0 tn=13 unresolved=0`（`170.86s`，较 v4 `180.09s` 缩短 `9.2s`）。
+  - `rsi/xss/verifier_holdout_v5.json`：`tp=2 fn=0 fp=0 tn=2 unresolved=0`（`21.38s`）。
+- **实测性能新发现（打破假设）**：共享 Chromium 只省掉了 `~0.4s/题` 的启动开销；**76% 的耗时（`130s / 170s`）实际浪费在 13 个 `safe` 用例上**（每个 `safe` 约 `10.0s`，而 `vuln` 仅 `~2.7s`），根因是未触发时固定跑满 `control` + `payload` + 2 条 `fallback` 的轮询窗口（`800ms + 1500ms`），即使响应里已确认 `html.escape(quote=True)`。下一轮提速应优先砍掉“已确认转义仍跑 fallback”和缩短无触发轮询，目标将 26 题压到 `< 50s`。

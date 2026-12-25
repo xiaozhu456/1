@@ -44,42 +44,42 @@ def run_verifier_eval(split: str = "regression", *, timeout_ms: int = 8000) -> d
             ScopePolicy(allowed_hosts=("127.0.0.1",), max_qps=1000),
             UrllibTransport(timeout_seconds=5.0),
         )
-        verifier = XssVerifier(timeout_ms=timeout_ms)
-        for case in cases:
-            case_started = time.monotonic()
-            result = verifier.verify(
-                case.to_finding(lab.base_url),
-                {lab.base_url},
-                requester=gateway,
-                allowed_hosts=("127.0.0.1",),
-            )
-            elapsed = round(time.monotonic() - case_started, 4)
-            case_results[case.case_id] = result.status
-            case_details[case.case_id] = {
-                "status": result.status,
-                "layer": result.layer,
-                "block_layer": result.block_layer,
-                "reason": result.reason,
-                "canary": result.canary,
-                "control_triggered": result.control_triggered,
-                "payload_triggered": result.payload_triggered,
-                "csp_violations": list(result.csp_violations),
-                "elapsed_seconds": elapsed,
-            }
-            if case.vulnerable:
-                case_expectations[case.case_id] = "confirmed"
-                if result.status in _CONFIRMED:
-                    tp += 1
+        with XssVerifier(timeout_ms=timeout_ms) as verifier:
+            for case in cases:
+                case_started = time.monotonic()
+                result = verifier.verify(
+                    case.to_finding(lab.base_url),
+                    {lab.base_url},
+                    requester=gateway,
+                    allowed_hosts=("127.0.0.1",),
+                )
+                elapsed = round(time.monotonic() - case_started, 4)
+                case_results[case.case_id] = result.status
+                case_details[case.case_id] = {
+                    "status": result.status,
+                    "layer": result.layer,
+                    "block_layer": result.block_layer,
+                    "reason": result.reason,
+                    "canary": result.canary,
+                    "control_triggered": result.control_triggered,
+                    "payload_triggered": result.payload_triggered,
+                    "csp_violations": list(result.csp_violations),
+                    "elapsed_seconds": elapsed,
+                }
+                if case.vulnerable:
+                    case_expectations[case.case_id] = "confirmed"
+                    if result.status in _CONFIRMED:
+                        tp += 1
+                    else:
+                        fn += 1
                 else:
-                    fn += 1
-            else:
-                case_expectations[case.case_id] = "negative"
-                if result.status in _CONFIRMED:
-                    fp += 1
-                elif result.status == "negative":
-                    tn += 1
-                else:
-                    unresolved += 1
+                    case_expectations[case.case_id] = "negative"
+                    if result.status in _CONFIRMED:
+                        fp += 1
+                    elif result.status == "negative":
+                        tn += 1
+                    else:
+                        unresolved += 1
 
     return {
         "mode": "verifier",

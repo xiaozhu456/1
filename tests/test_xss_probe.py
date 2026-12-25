@@ -298,6 +298,51 @@ class TestXssDifferentialProbe(unittest.TestCase):
         self.assertTrue(long_canary.startswith("xss_can_"))
         self.assertEqual(len(long_canary), 16)
 
+    def test_stage_a_numeric_short_canary_structure_fallbacks_and_truncation(self) -> None:
+        from loop_pentest import Finding
+        from loop_pentest.verifiers.xss_verifier import (
+            _fallback_payloads,
+            _looks_truncated,
+            _parse_request,
+            _select_canary,
+        )
+
+        # Unquoted numeric short placeholder stays numeric (no JS ReferenceError).
+        num_finding = Finding(
+            vuln_type="XSS",
+            severity="high",
+            endpoint="http://127.0.0.1/r12/vuln",
+            parameter="q",
+            title="num",
+            evidence="",
+            repro_request="GET /r12/vuln?q=%3Csvg%20onload%3Dalert(123456)%3E",
+            model_id="m",
+            round_idx=1,
+            evidence_marker="123456",
+        )
+        num_repro = _parse_request(num_finding.repro_request, num_finding, {"http://127.0.0.1"})
+        assert num_repro is not None
+        num_canary = _select_canary(num_repro, num_finding)
+        self.assertTrue(num_canary.isdigit(), num_canary)
+        self.assertEqual(len(num_canary), 6)
+        self.assertNotEqual(num_canary, "123456")
+
+        # Comment breakout fallback preserves `-->` prefix (R8).
+        comment_fbs = _fallback_payloads("xss_can_12345678", "--><img src=x onerror=alert(1)>")
+        self.assertTrue(all(fb.startswith("-->") for fb in comment_fbs))
+
+        # Entity-encoded paren fallback avoids literal `()` (R11).
+        entity_fbs = _fallback_payloads("xss_can_12345678", "<img src=x onerror=alert&#40;'1'&#41;>")
+        self.assertTrue(all("&#40;" in fb and "(" not in fb for fb in entity_fbs))
+
+        # Truncation detection triggers on raw prefix, not on HTML-escaped output (R12).
+        full = "<svg onload=alert('xss_can_12345678')>"
+        self.assertTrue(_looks_truncated(f"<div>{full[:30]}</div>", full))
+        self.assertFalse(_looks_truncated(f"<div>{full}</div>", full))
+        self.assertFalse(
+            _looks_truncated("<div>&lt;svg onload=alert(&#x27;xss_can_12345678&#x27;)&gt;</div>", full)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

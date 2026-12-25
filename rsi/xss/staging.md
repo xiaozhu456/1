@@ -40,14 +40,23 @@
 
 ## [STAGE-003] 验证器回退与短 canary 覆盖注释闭合 / 实体括号 / 长度截断
 
-- 状态：pending
+- 状态：promoted（Stage A，2026-12-25；unit + verifier 回归/留出验证通过）
 - 来源：M4 live 盲测（`rsi/xss/live_v3_regression.json`，2026-12-25）
 - 归因类别：验证器（Worker 已 13/13 全数报告，仅 3 题卡在 `candidate`）
 - 机制假设：
   1. **注释逃逸（R8-vuln）**：当原载荷以 `-->` 开头时，回退载荷必须保留 `-->` 前缀，否则仍被困在 HTML 注释内；
   2. **实体编码括号（R11-vuln）**：当括号被剥离而原载荷含 `&#40;`/`&#41;` 时，回退载荷需避免引入会被过滤的字面 `()`；
   3. **长度截断（R12-vuln）**：当回显明显被截断（如仅保留前 30 字节）且常规 canary 超长时，需要无引号纯数字短 canary 回退（避免 `c_xxxx` 在无引号 `alert(...)` 下触发 `ReferenceError`）。
-- 拟改小节：`loop_pentest/verifiers/xss_verifier.py`（`_select_canary`、`_fallback_payloads`）
+- 拟改小节：`loop_pentest/verifiers/xss_verifier.py`（`_select_canary`、`_fallback_payloads`、`_looks_truncated` + 共享浏览器上下文管理器）
 - 需补回归用例：否（`R8`、`R11`、`R12` 已在 `benchmarks/xss_lab.py`）
-- 失败/备注：在 `live_v3_regression.json` 中 3 题均已被 Worker 正确识别为漏洞，待单独冻结其他模块后做一轮纯 `verifier` 消融验证。
+- 失败/备注：Stage A 已合入并通过 `40 passed` 单测、`verifier_regression_v5.json`（`13/13 TP, 0 FP, 170.86s`）及 `verifier_holdout_v5.json`（`2/2 TP, 0 FP, 21.38s`）。另实测定位到真正耗时大头：`safe` 用例占总耗时 76%（~10s/题 vs `vuln` ~2.7s/题），登记为 `STAGE-004`。
+
+## [STAGE-004] 验证器 `safe` 用例早停提速（砍掉 76% 无效轮询）
+
+- 状态：pending
+- 来源：Stage A 实测性能剖析（`verifier_regression_v5.json`，2026-12-25）
+- 归因类别：验证器性能
+- 机制假设：`safe` 用例耗时 ~10s/题，根因是即使主载荷已确认完整 HTML 转义（`html.escape(quote=True)`）仍执行 `fallback` 与长轮询；对已确认转义且无未转义语法字符的响应跳过 `fallback` 并收敛轮询窗口，预计可将 26 题耗时从 `170s` 降至 `< 50s`（同时保持 `13/13 TP, 0 FP`）。
+- 拟改小节：`loop_pentest/verifiers/xss_verifier.py`（`_verify_l2` / `_poll_browser`）
+- 需补回归用例：否
 
