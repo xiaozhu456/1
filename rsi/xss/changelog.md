@@ -18,3 +18,18 @@
 - 锁定 holdout 自检：`tp=2 / fn=0 / fp=0 / tn=2 / unresolved=0`；H2-safe 为 `negative(csp)` 且结构化违规 `script-src-elem: blocked inline @line 1`；H1-safe 经反斜杠转义识别修复后为 `negative(sanitizer)`。
 - stored 附加夹具自检：`tp=1 / fn=0 / fp=0 / tn=1 / unresolved=0`；POST 写入后 fresh BrowserContext GET 读取，唯一 canary 匹配。
 - `baseline_v0.json` 仍为 `pending_measurement`：它是纯净黑盒 live 基线占位，本自检不冒充模型能力基线，也不触发任何规则晋升。
+
+## v1（STAGE-001：关键字/脚本标签过滤下退回短随机标记）
+
+- 日期：2026-12-25。
+- 假设：当目标过滤剥离 `<script>` / `window.` 或默认 `window.__xss_canary__` 标记时，仍可能保留事件处理器；需要短随机 `console.log('<rand>')` / `alert('<rand>')` 回退，并保持对照组。
+- 改动摘要：
+  - `benchmarks/xss_lab.py` 新增一对脱敏回归夹具 `R5-vuln`（剥离 `<script>` 与 `window.` 后仍执行事件处理器）与 `R5-safe`（`html.escape` 阻断回退）。
+  - `loop_pentest/verifiers/xss_verifier.py` 在 L2 主载荷未触发且无 CSP 违规时，增加最多两条短随机 `console.log` 回退载荷（非存储型），仍须 `control` 未触发。
+  - `hunt-xss/SKILL.md`（仓库镜像与宿主副本同步）在 `执行证据的最低标准` 的 canary 条目补充受限回退说明；行数保持 95（≤120）。
+- 自动门禁：PASS（`python -m benchmarks.xss_eval --compare rsi/xss/r5_pre_fix.json rsi/xss/verifier_regression_v2.json`）
+  - 修复前 `r5_pre_fix.json`：`tp=4 fn=1 fp=0 tn=5 unresolved=0`（R5-vuln 未触发，layer=L2_browser）。
+  - 修复后 `verifier_regression_v2.json`：`tp=5 fn=0 fp=0 tn=5 unresolved=0`（耗时约 71.5s，0 LLM token）。
+  - `old_tp_lost=0`, `new_fp=0`, `recall=True`, `passed=true`。
+- 人工 3 问：通用机制 ✅ / 未堆死 payload ✅ / ≤120 行 ✅。
+- holdout：本轮未触发（累计晋升 1/3），`rsi/xss/baseline_v0.json` 仍保持待测占位。

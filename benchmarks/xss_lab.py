@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 import secrets
 import threading
 from dataclasses import dataclass
@@ -104,6 +105,14 @@ REGRESSION_CASES: list[XssCase] = [
         f"javascript:void(window.__xss_canary__='{CANARY_PLACEHOLDER}')",
         "negative", "no_exec",
     ),
+    XssCase(
+        "R5-vuln", "regression", "naive_script_and_window_filter_bypass", True, "/r5/vuln", "s",
+        _SCRIPT_PAYLOAD, "confirmed",
+    ),
+    XssCase(
+        "R5-safe", "regression", "r5_html_escape_blocks_fallback", False, "/r5/safe", "s",
+        _SCRIPT_PAYLOAD, "negative", "html_escape",
+    ),
 ]
 
 HOLDOUT_CASES: list[XssCase] = [
@@ -202,6 +211,17 @@ class _LabHandler(BaseHTTPRequestHandler):
             candidate = value("u")
             href = candidate if candidate.startswith(("http://", "https://")) else "#"
             self._send(200, f'<!doctype html><meta charset="utf-8"><a href="{html.escape(href, quote=True)}">go</a>')
+        elif path in ("/r5/vuln", "/r5/safe"):
+            raw = value("s")
+            if path.endswith("/vuln"):
+                filtered = re.sub(r"<script\b[\s\S]*?</script>", "", raw, flags=re.IGNORECASE)
+                filtered = re.sub(r"window\.", "", filtered, flags=re.IGNORECASE)
+                self._send(200, f'<!doctype html><meta charset="utf-8"><div>{filtered}</div>')
+            else:
+                self._send(
+                    200,
+                    f'<!doctype html><meta charset="utf-8"><div>{html.escape(raw, quote=True)}</div>',
+                )
         elif path == "/h1/vuln":
             self._send(200, f'<!doctype html><meta charset="utf-8"><script>var x = "{value("s")}";</script>')
         elif path == "/h1/safe":

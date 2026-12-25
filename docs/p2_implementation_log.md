@@ -14,3 +14,16 @@
   - `--dry-run` 不启动靶场/不调用模型，输出计划评估的 `case_ids`、技能行数与 SHA-256、schedule，确保无成本预检。
 - 验证：新增 `tests/test_xss_live_eval.py` 6 项全部通过（2.13s）：blind 别名隐藏 `vuln/safe` 且 GET/POST 行为一致；dry-run 零调用；fake runtime + fake verifier 的 TP=4/FN=0/FP=0/TN=4；worker 误报被盲审驳回时端到端干净且 `worker_stats.false_positive_cases=4`；盲审假确认计入 FP=4；CLI dry-run 与 `compare_evals` 组合。
 - 说明：本次未运行真实外部 LLM（避免无预算确认的模型调用与伪造基线）；`rsi/xss/baseline_v0.json` 在真实 live 基线跑完前仍保持 `pending_measurement`。
+
+## P2.2 首轮 XSS RSI（STAGE-001：受限标记回退）
+
+- 状态：已完成，随本功能提交。
+- 发现与脱敏：来自审计 L-01（过滤只允许短标记 / 剥离 `<script>`/`window.` 场景），在 `rsi/xss/staging.md` 记录 `STAGE-001`；新增脱敏配对回归夹具 `R5-vuln`（剥离 `<script>` 与 `window.` 后事件处理器仍可执行）与 `R5-safe`（`html.escape` 阻断回退）。
+- 修复前测量：`python -m benchmarks.xss_eval --mode verifier --split regression --out rsi/xss/r5_pre_fix.json` → `tp=4 fn=1 fp=0 tn=5 unresolved=0`，`R5-vuln` 为 `negative(no_exec)`，记录真实漏报。
+- 改动：
+  - `loop_pentest/verifiers/xss_verifier.py` 新增 `_replace_parameter_with_payload` / `_fallback_payloads`：L2 主载荷未触发且 control 未触发、无 CSP 违规、非存储型时，最多尝试两条短随机 `console.log('<canary>')` 的 HTML 事件处理器回退载荷；仍要求唯一随机值 + 对照组，回退成功在 reason 标注 `via fallback payload` 并写入原始证据。
+  - `hunt-xss/SKILL.md`（仓库镜像与全局副本同步）在 `执行证据的最低标准` 的 canary 条目补充：若关键字/长度过滤剥离默认标记或 `<script>`/`window.`，退回短随机 `console.log('<rand>')` / `alert('<rand>')` + 事件处理器载荷；总行数保持 95（≤120），新 SHA-256 `0044e68f...`。
+  - `rsi/xss/changelog.md` 记录 v1 晋升；`rsi/xss/baseline_v0.json` 更新当前技能哈希/行数并保持 `pending_measurement`（不冒充 live 模型基线）。
+- 自动门禁：`python -m benchmarks.xss_eval --compare rsi/xss/r5_pre_fix.json rsi/xss/verifier_regression_v2.json` 退出码 `0`：`old_tp_lost=0`、`new_fp=0`、`new_tp=5>old_tp=4`（`recall=True`）。修复后实测 `tp=5 fn=0 fp=0 tn=5 unresolved=0`，耗时约 71.5s，0 LLM token。
+- 人工 3 问：通用机制 ✅ / 保持可合并结构且未堆死 payload ✅ / 95 行 ≤120 ✅。holdout 本轮未触发（累计晋升 1/3）。
+- 说明：本次首轮 RSI 的净收益是确定性验证器 + SKILL 机制的配对回归提升，不是 live LLM 分数；真实黑盒 live 基线仍需在有模型配额时执行。

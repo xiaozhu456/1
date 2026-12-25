@@ -4,7 +4,7 @@
   "status": "pending_measurement",
   "split": "regression",
   "skill_path": "hunt-xss/SKILL.md",
-  "skill_sha256": "122d35dc4cecbdf98d3c1ef38be446ba4c5b6c18f7c278f0f6fcb03cba76eda3",
+  "skill_sha256": "0044e68fb28220c37f70a4e51ca1fc20d9ad413a09c3e49f562bd3bbe51a7ad0",
   "skill_lines": 95,
   "tp": null,
   "fn": null,
@@ -13,5 +13,5 @@
   "total_tokens_incl_cache": null,
   "elapsed_seconds": null,
   "case_results": {},
-  "note": "P0 skeleton only. No benchmark has been run and no score is claimed; P1/P2 must replace this with measured output from benchmarks.xss_eval."
+  "note": "P0 skeleton. P2.2 promoted v1 (STAGE-001) via deterministic verifier gate; live black-box baseline measurement for the current hunt-xss/SKILL.md is still pending. Do not claim model scores until --mode live is run."
 }

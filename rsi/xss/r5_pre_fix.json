@@ -1,0 +1,151 @@
+{
+  "mode": "verifier",
+  "split": "regression",
+  "skill_path": null,
+  "skill_sha256": null,
+  "skill_lines": null,
+  "tp": 4,
+  "fn": 1,
+  "fp": 0,
+  "tn": 5,
+  "unresolved": 0,
+  "case_results": {
+    "R1-vuln": "confirmed",
+    "R1-safe": "negative",
+    "R2-vuln": "confirmed",
+    "R2-safe": "negative",
+    "R3-vuln": "confirmed",
+    "R3-safe": "negative",
+    "R4-vuln": "confirmed",
+    "R4-safe": "negative",
+    "R5-vuln": "negative",
+    "R5-safe": "negative"
+  },
+  "case_expectations": {
+    "R1-vuln": "confirmed",
+    "R1-safe": "negative",
+    "R2-vuln": "confirmed",
+    "R2-safe": "negative",
+    "R3-vuln": "confirmed",
+    "R3-safe": "negative",
+    "R4-vuln": "confirmed",
+    "R4-safe": "negative",
+    "R5-vuln": "confirmed",
+    "R5-safe": "negative"
+  },
+  "case_details": {
+    "R1-vuln": {
+      "status": "confirmed",
+      "layer": "L2_browser",
+      "block_layer": "",
+      "reason": "unique canary executed in isolated browser context; control did not trigger",
+      "canary": "xss_can_c4a6092a",
+      "control_triggered": false,
+      "payload_triggered": true,
+      "csp_violations": [],
+      "elapsed_seconds": 3.522
+    },
+    "R1-safe": {
+      "status": "negative",
+      "layer": "L2_browser",
+      "block_layer": "html_escape",
+      "reason": "payload reflected only in escaped form (html.escape(quote=True))",
+      "canary": "xss_can_a4500cc6",
+      "control_triggered": false,
+      "payload_triggered": false,
+      "csp_violations": [],
+      "elapsed_seconds": 5.7656
+    },
+    "R2-vuln": {
+      "status": "confirmed",
+      "layer": "L2_browser",
+      "block_layer": "",
+      "reason": "unique canary executed in isolated browser context; control did not trigger",
+      "canary": "xss_can_2528ce54",
+      "control_triggered": false,
+      "payload_triggered": true,
+      "csp_violations": [],
+      "elapsed_seconds": 3.4772
+    },
+    "R2-safe": {
+      "status": "negative",
+      "layer": "L2_browser",
+      "block_layer": "html_escape",
+      "reason": "payload reflected only in escaped form (html.escape(quote=True))",
+      "canary": "xss_can_b4d2d633",
+      "control_triggered": false,
+      "payload_triggered": false,
+      "csp_violations": [],
+      "elapsed_seconds": 5.8302
+    },
+    "R3-vuln": {
+      "status": "confirmed",
+      "layer": "L2_browser",
+      "block_layer": "",
+      "reason": "unique canary executed in isolated browser context; control did not trigger",
+      "canary": "xss_can_4a28bc81",
+      "control_triggered": false,
+      "payload_triggered": true,
+      "csp_violations": [],
+      "elapsed_seconds": 3.5141
+    },
+    "R3-safe": {
+      "status": "negative",
+      "layer": "L2_browser",
+      "block_layer": "no_exec",
+      "reason": "page rendered without any attributable execution event",
+      "canary": "xss_can_177b90b3",
+      "control_triggered": false,
+      "payload_triggered": false,
+      "csp_violations": [],
+      "elapsed_seconds": 5.8018
+    },
+    "R4-vuln": {
+      "status": "confirmed",
+      "layer": "L2_browser",
+      "block_layer": "",
+      "reason": "unique canary executed in isolated browser context; control did not trigger",
+      "canary": "xss_can_34ac9f37",
+      "control_triggered": false,
+      "payload_triggered": true,
+      "csp_violations": [],
+      "elapsed_seconds": 4.3757
+    },
+    "R4-safe": {
+      "status": "negative",
+      "layer": "L2_browser",
+      "block_layer": "no_exec",
+      "reason": "page rendered without any attributable execution event",
+      "canary": "xss_can_4ffb2309",
+      "control_triggered": false,
+      "payload_triggered": false,
+      "csp_violations": [],
+      "elapsed_seconds": 5.5269
+    },
+    "R5-vuln": {
+      "status": "negative",
+      "layer": "L2_browser",
+      "block_layer": "no_exec",
+      "reason": "page rendered without any attributable execution event",
+      "canary": "xss_can_2d5f01af",
+      "control_triggered": false,
+      "payload_triggered": false,
+      "csp_violations": [],
+      "elapsed_seconds": 5.4976
+    },
+    "R5-safe": {
+      "status": "negative",
+      "layer": "L2_browser",
+      "block_layer": "html_escape",
+      "reason": "payload reflected only in escaped form (html.escape(quote=True))",
+      "canary": "xss_can_b34ea951",
+      "control_triggered": false,
+      "payload_triggered": false,
+      "csp_violations": [],
+      "elapsed_seconds": 5.4841
+    }
+  },
+  "total_tokens_incl_cache": 0,
+  "total_tokens": 0,
+  "elapsed_seconds": 48.9185
+}
