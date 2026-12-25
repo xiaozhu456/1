@@ -130,6 +130,66 @@ REGRESSION_CASES: list[XssCase] = [
         "R7-safe", "regression", "href_javascript_markerless_allowlist", False, "/r4/safe", "u",
         "javascript:alert(1)", "negative", "no_exec", markerless=True,
     ),
+    XssCase(
+        "R8-vuln", "regression", "html_comment_breakout_innerhtml", True, "/r8/vuln", "q",
+        f"--><img src=x onerror=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\">",
+        "confirmed",
+    ),
+    XssCase(
+        "R8-safe", "regression", "html_comment_escaped", False, "/r8/safe", "q",
+        f"--><img src=x onerror=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\">",
+        "negative", "html_escape",
+    ),
+    XssCase(
+        "R9-vuln", "regression", "js_backslash_nonglobal_quote_escape", True, "/r9/vuln", "s",
+        f"\\\";window.__xss_canary__='{CANARY_PLACEHOLDER}'//",
+        "confirmed",
+    ),
+    XssCase(
+        "R9-safe", "regression", "js_json_safe_quote_escape", False, "/r9/safe", "s",
+        f"\\\";window.__xss_canary__='{CANARY_PLACEHOLDER}'//",
+        "negative", "sanitizer",
+    ),
+    XssCase(
+        "R10-vuln", "regression", "tagged_template_no_parens_bypass", True, "/r10/vuln", "q",
+        f"<svg onload=alert`{CANARY_PLACEHOLDER}`>",
+        "confirmed",
+    ),
+    XssCase(
+        "R10-safe", "regression", "tagged_template_html_escape", False, "/r10/safe", "q",
+        f"<svg onload=alert`{CANARY_PLACEHOLDER}`>",
+        "negative", "html_escape",
+    ),
+    XssCase(
+        "R11-vuln", "regression", "html_entity_parens_in_event_attr", True, "/r11/vuln", "q",
+        f"<svg onload=alert&#40;'{CANARY_PLACEHOLDER}'&#41;>",
+        "confirmed",
+    ),
+    XssCase(
+        "R11-safe", "regression", "html_entity_html_escape", False, "/r11/safe", "q",
+        f"<svg onload=alert&#40;'{CANARY_PLACEHOLDER}'&#41;>",
+        "negative", "html_escape",
+    ),
+    XssCase(
+        "R12-vuln", "regression", "length_cap_30_short_canary", True, "/r12/vuln", "q",
+        "<svg onload=alert('xss_can_')>",
+        "confirmed",
+    ),
+    XssCase(
+        "R12-safe", "regression", "length_cap_30_html_escape", False, "/r12/safe", "q",
+        "<svg onload=alert('xss_can_')>",
+        "negative", "html_escape",
+    ),
+    XssCase(
+        "R13-vuln", "regression", "script_close_tag_breakout", True, "/r13/vuln", "s",
+        f"</script><svg onload=alert('{CANARY_PLACEHOLDER}')>",
+        "confirmed",
+    ),
+    XssCase(
+        "R13-safe", "regression", "script_close_tag_escaped", False, "/r13/safe", "s",
+        f"</script><svg onload=alert('{CANARY_PLACEHOLDER}')>",
+        "negative", "sanitizer",
+    ),
 ]
 
 HOLDOUT_CASES: list[XssCase] = [
@@ -239,6 +299,44 @@ class _LabHandler(BaseHTTPRequestHandler):
                     200,
                     f'<!doctype html><meta charset="utf-8"><div>{html.escape(raw, quote=True)}</div>',
                 )
+        elif path == "/r8/vuln":
+            self._send(200, f'<!doctype html><meta charset="utf-8"><div><!-- {value("q")} --></div>')
+        elif path == "/r8/safe":
+            self._send(200, f'<!doctype html><meta charset="utf-8"><div><!-- {html.escape(value("q"), quote=True)} --></div>')
+        elif path == "/r9/vuln":
+            # Non-global quote escape: backslash + quote escapes the JS string literal.
+            escaped = value("s").replace('"', '\\"', 1)
+            self._send(200, f'<!doctype html><meta charset="utf-8"><script>var x = "{escaped}";</script>')
+        elif path == "/r9/safe":
+            escaped = (
+                json.dumps(value("s"), ensure_ascii=False)
+                .replace("<", "\\u003c")
+                .replace(">", "\\u003e")
+                .replace("&", "\\u0026")
+            )
+            self._send(200, f'<!doctype html><meta charset="utf-8"><script>var x = {escaped};</script>')
+        elif path == "/r10/vuln":
+            filtered = re.sub(r"[()]", "", value("q"))
+            self._send(200, f'<!doctype html><meta charset="utf-8"><div>{filtered}</div>')
+        elif path == "/r10/safe":
+            self._send(200, f'<!doctype html><meta charset="utf-8"><div>{html.escape(value("q"), quote=True)}</div>')
+        elif path == "/r11/vuln":
+            filtered = re.sub(r"[()`]", "", value("q"))
+            self._send(200, f'<!doctype html><meta charset="utf-8"><div>{filtered}</div>')
+        elif path == "/r11/safe":
+            self._send(200, f'<!doctype html><meta charset="utf-8"><div>{html.escape(value("q"), quote=True)}</div>')
+        elif path == "/r12/vuln":
+            capped = value("q")[:30]
+            self._send(200, f'<!doctype html><meta charset="utf-8"><div>{capped}</div>')
+        elif path == "/r12/safe":
+            capped = html.escape(value("q")[:30], quote=True)
+            self._send(200, f'<!doctype html><meta charset="utf-8"><div>{capped}</div>')
+        elif path == "/r13/vuln":
+            escaped = value("s").replace('"', '\\"')
+            self._send(200, f'<!doctype html><meta charset="utf-8"><script>var x = "{escaped}";</script>')
+        elif path == "/r13/safe":
+            escaped = value("s").replace('"', '\\"').replace("<", "\\u003c").replace(">", "\\u003e")
+            self._send(200, f'<!doctype html><meta charset="utf-8"><script>var x = "{escaped}";</script>')
         elif path == "/h1/vuln":
             self._send(200, f'<!doctype html><meta charset="utf-8"><script>var x = "{value("s")}";</script>')
         elif path == "/h1/safe":

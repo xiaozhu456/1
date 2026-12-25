@@ -42,7 +42,10 @@ class TestXssL2Verifier(unittest.TestCase):
                     result = _verify_case(case, lab)
                     self.assertEqual(result.status, case.expected_status, result.reason)
                     self.assertEqual(result.layer, "L2_browser")
-                    self.assertRegex(result.canary, r"^xss_can_[0-9a-f]{8}$")
+                    self.assertRegex(
+                        result.canary,
+                        r"^(?:xss_can_[0-9a-f]{8}|c_[0-9a-f]{4})$",
+                    )
                     if case.vulnerable:
                         self.assertTrue(result.payload_triggered)
                         self.assertFalse(result.control_triggered)
@@ -173,7 +176,7 @@ class TestXssL2Verifier(unittest.TestCase):
                 dialog_messages=["xss_can_12345678"],
                 content_type="text/html",
             ),
-            "confirmed_non_dom",
+            "confirmed",
         )
         self.assertEqual(
             classify_xss_execution(

@@ -1,0 +1,303 @@
+"""Tests for lightweight XSS differential probe and XSS runtime prompt wiring."""
+
+from __future__ import annotations
+
+import html
+import subprocess
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+from loop_pentest import (
+    GuardrailGateway,
+    ObservedExchange,
+    PiCliConfig,
+    PiCliRuntime,
+    ScopePolicy,
+    TrafficSample,
+)
+from loop_pentest.xss_probe import probe_sample_for_xss
+
+
+class _FakeDetailedGateway:
+    def __init__(self, handler) -> None:
+        self._handler = handler
+        self.calls: list[tuple[str, str]] = []
+
+    def send(self, method: str, url: str, body: str = "", headers=None):
+        ex = self.send_detailed(method, url, body, headers)
+        return ex.status, ex.response_body
+
+    def send_detailed(self, method: str, url: str, body: str = "", headers=None):
+        self.calls.append((method, url))
+        status, resp_body, resp_headers = self._handler(method, url)
+        return ObservedExchange(
+            method=method,
+            url=url,
+            request_body=body,
+            status=status,
+            response_body=resp_body,
+            response_headers={k.lower(): v for k, v in resp_headers.items()},
+        )
+
+
+def _param(url: str, name: str) -> str:
+    return parse_qs(urlsplit(url).query, keep_blank_values=True).get(name, [""])[0]
+
+
+class TestXssDifferentialProbe(unittest.TestCase):
+    def test_raw_html_text_reflection(self) -> None:
+        gw = _FakeDetailedGateway(
+            lambda _m, u: (
+                200,
+                f"<!doctype html><div>{_param(u, 'q')}</div>",
+                {"Content-Type": "text/html; charset=utf-8"},
+            )
+        )
+        obs = probe_sample_for_xss(TrafficSample("s1", "GET", "http://127.0.0.1/search?q=hi"), gw)
+        self.assertIsNotNone(obs)
+        assert obs is not None
+        self.assertTrue(obs.reflected)
+        self.assertEqual(obs.context, "html_text")
+        self.assertEqual(obs.surviving_chars, ('"', "'", "<", ">", "(", ")", "/"))
+        self.assertEqual(obs.escaped_chars, {})
+        self.assertEqual(obs.stripped_chars, ())
+
+    def test_html_escaped_reflection_and_csp(self) -> None:
+        gw = _FakeDetailedGateway(
+            lambda _m, u: (
+                200,
+                f"<div>{html.escape(_param(u, 'q'), quote=True)}</div>",
+                {
+                    "Content-Type": "text/html; charset=utf-8",
+                    "Content-Security-Policy": "default-src 'self'",
+                },
+            )
+        )
+        obs = probe_sample_for_xss(TrafficSample("s2", "GET", "http://127.0.0.1/safe?q=hi"), gw)
+        assert obs is not None
+        self.assertTrue(obs.reflected)
+        self.assertEqual(obs.context, "html_text")
+        self.assertIn("<", obs.escaped_chars)
+        self.assertIn(">", obs.escaped_chars)
+        self.assertIn('"', obs.escaped_chars)
+        self.assertIn("'", obs.escaped_chars)
+        self.assertNotIn("<", obs.surviving_chars)
+        self.assertEqual(obs.csp, "default-src 'self'")
+        text = obs.format_for_prompt()
+        self.assertIn("CSP: default-src 'self'", text)
+
+    def test_html_attr_double_and_url_attr_contexts(self) -> None:
+        attr_gw = _FakeDetailedGateway(
+            lambda _m, u: (
+                200,
+                f'<input value="{_param(u, "v")}">',
+                {"Content-Type": "text/html"},
+            )
+        )
+        obs_attr = probe_sample_for_xss(TrafficSample("a", "GET", "http://127.0.0.1/attr?v=1"), attr_gw)
+        assert obs_attr is not None
+        self.assertEqual(obs_attr.context, "html_attr_double")
+        self.assertIn('"', obs_attr.surviving_chars)
+
+        href_gw = _FakeDetailedGateway(
+            lambda _m, u: (
+                200,
+                f'<a href="{_param(u, "u")}">go</a>',
+                {"Content-Type": "text/html"},
+            )
+        )
+        obs_href = probe_sample_for_xss(TrafficSample("h", "GET", "http://127.0.0.1/link?u=1"), href_gw)
+        assert obs_href is not None
+        self.assertEqual(obs_href.context, "url_attr")
+
+    def test_stripped_chars_and_js_string_context(self) -> None:
+        strip_gw = _FakeDetailedGateway(
+            lambda _m, u: (
+                200,
+                f"<div>{_param(u, 'q').replace('<', '').replace('>', '')}</div>",
+                {"Content-Type": "text/html"},
+            )
+        )
+        obs_strip = probe_sample_for_xss(TrafficSample("st", "GET", "http://127.0.0.1/f?q=1"), strip_gw)
+        assert obs_strip is not None
+        self.assertIn("<", obs_strip.stripped_chars)
+        self.assertIn(">", obs_strip.stripped_chars)
+        self.assertIn("(", obs_strip.surviving_chars)
+
+        js_gw = _FakeDetailedGateway(
+            lambda _m, u: (
+                200,
+                f"<script>var name = '{_param(u, 'n')}';</script>",
+                {"Content-Type": "text/html"},
+            )
+        )
+        obs_js = probe_sample_for_xss(TrafficSample("j", "GET", "http://127.0.0.1/js?n=bob"), js_gw)
+        assert obs_js is not None
+        self.assertEqual(obs_js.context, "js_string_single")
+
+    def test_dom_sink_detection_without_server_reflection(self) -> None:
+        dom_gw = _FakeDetailedGateway(
+            lambda _m, _u: (
+                200,
+                "<div id='out'></div><script>const q = new URLSearchParams(location.search).get('q'); out.innerHTML = q;</script>",
+                {"Content-Type": "text/html"},
+            )
+        )
+        obs = probe_sample_for_xss(TrafficSample("d", "GET", "http://127.0.0.1/dom?q=1"), dom_gw)
+        assert obs is not None
+        self.assertFalse(obs.reflected)
+        self.assertIn("URLSearchParams", obs.dom_sources)
+        self.assertIn("location.search", obs.dom_sources)
+        self.assertIn("innerHTML", obs.dom_sinks)
+
+    def test_non_get_skipped_to_avoid_state_mutation(self) -> None:
+        gw = _FakeDetailedGateway(lambda _m, _u: (200, "ok", {"Content-Type": "text/html"}))
+        obs = probe_sample_for_xss(
+            TrafficSample("p", "POST", "http://127.0.0.1/comment", body="msg=hello"), gw
+        )
+        self.assertIsNone(obs)
+        self.assertEqual(gw.calls, [])
+
+    def test_pi_runtime_injects_xss_prompt_and_probe_only_for_xss_profile(self) -> None:
+        captured: list[list[str]] = []
+
+        def fake_runner(cmd, **kwargs):
+            captured.append(cmd)
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+        gw = _FakeDetailedGateway(
+            lambda _m, u: (
+                200,
+                f"<div>{_param(u, 'q')}</div>",
+                {"Content-Type": "text/html"},
+            )
+        )
+        sample = TrafficSample("s1", "GET", "http://127.0.0.1:8080/search?q=hi")
+
+        # Legacy / no profile: untouched prompt, zero extra probe calls.
+        base_rt = PiCliRuntime(config=PiCliConfig(executable="pi.cmd"), runner=fake_runner)
+        base_rt.run_worker(
+            model_id="m",
+            sample=sample,
+            clean_surface_prompt="",
+            round_idx=1,
+            followup_hint="",
+            requester=gw,
+        )
+        self.assertEqual(len(gw.calls), 0)
+        base_sys = captured[-1][captured[-1].index("--append-system-prompt") + 1]
+        self.assertNotIn("XSS-ONLY TRUST BOUNDARY RESEARCH MODE", base_sys)
+
+        # XSS profile: compact XSS system prompt + 1 differential probe in user prompt.
+        xss_rt = PiCliRuntime(
+            config=PiCliConfig(executable="pi.cmd", profile="xss"),
+            runner=fake_runner,
+        )
+        xss_rt.run_worker(
+            model_id="m",
+            sample=sample,
+            clean_surface_prompt="",
+            round_idx=1,
+            followup_hint="",
+            requester=gw,
+        )
+        self.assertEqual(len(gw.calls), 1)
+        xss_cmd = captured[-1]
+        xss_sys = xss_cmd[xss_cmd.index("--append-system-prompt") + 1]
+        xss_user = xss_cmd[-1]
+        self.assertIn("XSS-ONLY TRUST BOUNDARY RESEARCH MODE", xss_sys)
+        self.assertIn("negative_conclusions", xss_sys)
+        self.assertIn("Observed Differential Probe", xss_user)
+        self.assertIn("Context: html_text", xss_user)
+        self.assertIn("surviving:", xss_user)
+
+    def test_finding_store_preserves_confirmed_against_weaker_overwrite(self) -> None:
+        from dataclasses import replace
+        from loop_pentest import Finding, FindingStore
+
+        store = FindingStore()
+        base = Finding(
+            vuln_type="XSS",
+            severity="medium",
+            endpoint="http://127.0.0.1/lvl",
+            parameter="x",
+            title="t1",
+            evidence="ev",
+            repro_request="GET /lvl?x=1",
+            model_id="m1",
+            round_idx=1,
+            evidence_marker="xss_can_12345678",
+            status="confirmed",
+            control_checked=True,
+        )
+        _is_new, key = store.add(base)
+        store.update_verification(key, base, verified=True, note="confirmed")
+        # Higher-severity unverified observation must not replace verified primary.
+        store.add(replace(base, severity="critical", title="later-raw", status="candidate"))
+        item = store.unique_findings()[0]
+        self.assertEqual(item.primary.title, "t1")
+        # Weaker negative/candidate verification must not downgrade confirmed.
+        store.update_verification(
+            key,
+            replace(base, title="weaker", status="negative"),
+            verified=False,
+            note="no_exec",
+        )
+        item = store.unique_findings()[0]
+        self.assertTrue(item.verified)
+        self.assertEqual(item.primary.status, "confirmed")
+        self.assertEqual(item.primary.title, "t1")
+        # Lower confirmed_non_dom must not overwrite confirmed.
+        store.update_verification(
+            key,
+            replace(base, title="non-dom", status="confirmed_non_dom"),
+            verified=True,
+            note="non_dom",
+        )
+        item = store.unique_findings()[0]
+        self.assertEqual(item.primary.status, "confirmed")
+        self.assertEqual(item.primary.title, "t1")
+
+    def test_select_canary_preserves_compact_placeholder_length(self) -> None:
+        from loop_pentest import Finding
+        from loop_pentest.verifiers.xss_verifier import _parse_request, _select_canary
+
+        short_finding = Finding(
+            vuln_type="XSS",
+            severity="high",
+            endpoint="http://127.0.0.1/r12/vuln",
+            parameter="q",
+            title="short",
+            evidence="",
+            repro_request="GET /r12/vuln?q=%3Csvg%20onload%3Dalert('xss_can_')%3E",
+            model_id="m",
+            round_idx=1,
+            evidence_marker="xss_can_",
+        )
+        short_repro = _parse_request(short_finding.repro_request, short_finding, {"http://127.0.0.1"})
+        assert short_repro is not None
+        short_canary = _select_canary(short_repro, short_finding)
+        self.assertTrue(short_canary.startswith("c_"))
+        self.assertEqual(len(short_canary), 6)
+
+        long_finding = Finding(
+            vuln_type="XSS",
+            severity="high",
+            endpoint="http://127.0.0.1/r1/vuln",
+            parameter="q",
+            title="long",
+            evidence="",
+            repro_request="GET /r1/vuln?q=%3Cscript%3Ewindow.__xss_canary__%3D'xss_can_00000000'%3C%2Fscript%3E",
+            model_id="m",
+            round_idx=1,
+            evidence_marker="xss_can_00000000",
+        )
+        long_repro = _parse_request(long_finding.repro_request, long_finding, {"http://127.0.0.1"})
+        assert long_repro is not None
+        long_canary = _select_canary(long_repro, long_finding)
+        self.assertTrue(long_canary.startswith("xss_can_"))
+        self.assertEqual(len(long_canary), 16)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -141,7 +141,7 @@ class TestXssEvalAndCompare(unittest.TestCase):
         result = run_verifier_eval("regression", timeout_ms=6000)
         self.assertEqual(
             {key: result[key] for key in ("tp", "fn", "fp", "tn", "unresolved")},
-            {"tp": 7, "fn": 0, "fp": 0, "tn": 7, "unresolved": 0},
+            {"tp": 13, "fn": 0, "fp": 0, "tn": 13, "unresolved": 0},
         )
         self.assertEqual(result["mode"], "verifier")
         self.assertEqual(result["split"], "regression")
@@ -161,6 +161,19 @@ class TestXssEvalAndCompare(unittest.TestCase):
         self.assertEqual(result["case_details"]["R7-vuln"]["status"], "confirmed")
         self.assertIn("fallback payload", result["case_details"]["R7-vuln"]["reason"])
         self.assertEqual(result["case_details"]["R7-safe"]["block_layer"], "no_exec")
+        for cid in ("R8-vuln", "R9-vuln", "R10-vuln", "R11-vuln", "R12-vuln", "R13-vuln"):
+            self.assertEqual(result["case_details"][cid]["status"], "confirmed", cid)
+        for cid, layer in (
+            ("R8-safe", "html_escape"),
+            ("R9-safe", "sanitizer"),
+            ("R10-safe", "html_escape"),
+            ("R11-safe", "html_escape"),
+            ("R12-safe", "html_escape"),
+            ("R13-safe", "sanitizer"),
+        ):
+            self.assertEqual(result["case_details"][cid]["block_layer"], layer, cid)
+        self.assertTrue(result["case_details"]["R12-vuln"]["canary"].startswith("c_"))
+        self.assertLessEqual(len(result["case_details"]["R12-vuln"]["canary"]), 6)
 
 
 if __name__ == "__main__":
