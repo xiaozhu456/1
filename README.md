@@ -26,6 +26,7 @@
 - `--mode pure-blackbox` 为默认值：拒绝 `rsi/`、`benchmarks/`、`ground-truth/` 路径与 `shell` 工具模式，保留 `--no-mcp` 和受限 `http_probe` 工具；`hint-assisted` / `whitebox` 供离线评估使用。
 - `--max-budget-tokens`、`--max-rounds-per-sample`、`--max-seconds-per-sample`、`--clues-file` 已纳入 `PentestJobConfig` 与 `summary.json` 透传；P0 仅完成配置管道，预算/止损执行器在 P1 接入。
 - 全局技能在仓库 `skills/` 下有 Git 跟踪镜像；修改后需同步到 `C:\Users\admin\.agents\skills\` 供宿主加载。
+- 落盘证据契约：`Finding` 支持 `status / block_layer / root_cause_key / control_checked / setup_request / evidence_ref / stored`；每次落盘同时写 `findings.jsonl`（规范格式）与兼容的 `findings.json`。`confirmed` / `confirmed_non_dom` 缺唯一 canary、未跑对照、存储型缺前置请求或证据文件缺失/为空/越出 `evidence/` 时，序列化层强制降为 `candidate` 并在 `evidence` 记录原因。
 
 ## 安装与验证
 

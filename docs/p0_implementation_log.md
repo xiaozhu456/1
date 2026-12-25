@@ -28,7 +28,16 @@
 - 边界说明：P0.2 只打通配置与隔离门禁；预算/单入口止损由 P1 在引擎中执行，CLI 帮助已明确标注。
 - 验证：`tests/test_p0_profile_passthrough.py` 5 项通过（含非 dry-run 构造 Pi/OmO 捕获 `PiCliConfig.skill_paths`、CLI 全字段透传、profile 默认/覆盖、黑盒隔离）；既有 `test_t3_omo.py` 4 项、`test_loop_pentest.py` 6 项通过。
 
+## P0.3 `Finding` 契约扩展与强降级持久化
+
+- 状态：已完成，随本功能提交。
+- `models.py`：向后兼容新增 `status`（默认 `candidate`）、`block_layer`、`root_cause_key`、`control_checked`（默认 `False`）、`setup_request`、`evidence_ref`、`stored`；导出 `VERIFICATION_STATUSES` / `BLOCK_LAYERS`。
+- `state.py`：新增 `normalize_finding()`；对 `confirmed` / `confirmed_non_dom` 逐项校验唯一标记（拒绝空、`1`、`true`、`alert(1)`、固定 `window.__xss_canary__=1` 等泛常量）、`control_checked=True`、存储型非空 `setup_request`、`evidence_ref` 必须指向输出目录下 `evidence/` 内的非空文件（拒绝绝对路径、`..` 越界、缺失和空白文件）。不满足即降级为 `candidate`，在 `evidence` 追加 `contract_downgrade[原状态]: 原因`。
+- 额外 fail-closed：未知状态降为 `candidate`；`negative` 缺 `block_layer` 降为 `candidate`。
+- 持久化：`save_state_artifacts()` 现在同时写规范 `findings.jsonl`（每行一条脱敏 JSON）和兼容 `findings.json`；新增字段一并落盘并可被 `FindingStore.load_json()` 从 JSON/JSONL 恢复。Markdown 报告使用降级后的状态徽标。
+- `pi_runtime.py`：解析 worker JSON 的新字段，布尔字段对字符串 `"false"` 安全处理，并在固定输出 schema 中声明这些字段（软提示，硬约束仍在序列化层）。
+- 验证：`tests/test_p0_finding_contract.py` 7 项通过（有效 confirmed/confirmed_non_dom 保留、缺失/泛 canary、对照未跑、存储型缺写请求、缺失/空白/越界证据文件、未知状态/negative、JSONL 往返与 worker 解析）；既有 `test_loop_pentest.py` 6 项、`test_m1_m4_hardening.py` 5 项、`test_t3_omo.py` 4 项通过。
+
 ## 后续功能
 
-- P0.3：`Finding` 契约扩展与序列化强降级。
 - P0.4：`core.md` 增量、技能镜像与 `rsi/xss/` 骨架。
