@@ -1,0 +1,200 @@
+"""Tests for Step 1 blade upgrades: no-redirect transport, domain-scoped cookies,
+in-loop browser_open/submit_poc proxy endpoints, mutation ledger, and --simple CLI."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs
+
+from loop_pentest import Finding, GuardrailGateway, ScopePolicy, UrllibTransport
+from loop_pentest.cli import build_arg_parser
+from loop_pentest.proxy import GuardrailHttpProxy
+from loop_pentest.traffic import SessionVault
+from loop_pentest.verifiers.xss_verifier import _split_browser_auth
+
+
+class _TargetHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):  # noqa: A002
+        return
+
+    def _send(self, status: int, body: str, ctype: str = "text/html; charset=utf-8", headers=None):
+        data = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):  # noqa: N802
+        if self.path.startswith("/redir"):
+            self._send(302, "moved", "text/plain", {"Location": "http://169.254.169.254/latest/meta-data/"})
+            return
+        if self.path.startswith("/app.js"):
+            self._send(200, "console.log('app_loaded');", "application/javascript")
+            return
+        if self.path.startswith("/xss"):
+            qs = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            self._send(200, f'<!doctype html><div>{qs.get("q", [""])[0]}</div><script src="/app.js"></script>')
+            return
+        if self.path.startswith("/auth"):
+            if "sid=secret-tok" not in self.headers.get("Cookie", ""):
+                self._send(401, "nope", "text/plain")
+                return
+            qs = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            self._send(200, f'<!doctype html><main>{qs.get("q", [""])[0]}</main>')
+            return
+        self._send(200, "<!doctype html>ok")
+
+    def do_POST(self):  # noqa: N802
+        n = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(n).decode("utf-8", errors="replace") if n else ""
+        val = parse_qs(raw).get("name", [""])[0]
+        self._send(200, f'<!doctype html><p>{val}</p>')
+
+
+def _post_json(url: str, payload: dict) -> tuple[int, dict]:
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=15) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read().decode("utf-8"))
+
+
+class TestBladeInLoopControls(unittest.TestCase):
+    def setUp(self) -> None:
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _TargetHandler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        self.base_url = f"http://127.0.0.1:{self._server.server_port}"
+
+    def tearDown(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=2.0)
+
+    def test_transport_does_not_auto_follow_cross_origin_redirect(self) -> None:
+        t = UrllibTransport(timeout_seconds=3.0)
+        status, _body, headers = t.send_detailed("GET", f"{self.base_url}/redir")
+        self.assertEqual(status, 302)
+        self.assertIn("169.254.169.254", headers.get("location", ""))
+
+    def test_split_browser_auth_scopes_cookies_by_origin(self) -> None:
+        vault = SessionVault()
+        vault.register("admin", headers={"X-Auth": "abc"}, cookies={"sid": "secret-tok"})
+        gw = GuardrailGateway(ScopePolicy(allowed_hosts=("127.0.0.1",)), UrllibTransport(), session_vault=vault)
+        f = Finding("XSS", "high", f"{self.base_url}/auth", "q", "t", "", f"GET {self.base_url}/auth", "m", 1, session_id="admin")
+        headers, cookies = _split_browser_auth(f, gw, f"{self.base_url}/auth")
+        self.assertNotIn("Cookie", headers)
+        self.assertNotIn("cookie", headers)
+        self.assertEqual(headers.get("X-Auth"), "abc")
+        self.assertEqual(cookies, [{"name": "sid", "value": "secret-tok", "url": self.base_url}])
+
+    def test_proxy_browser_open_submit_poc_scope_and_ledger(self) -> None:
+        vault = SessionVault()
+        vault.register("admin", cookies={"sid": "secret-tok"})
+        gw = GuardrailGateway(
+            ScopePolicy(allowed_hosts=("127.0.0.1",), max_qps=1000),
+            UrllibTransport(timeout_seconds=5.0),
+            session_vault=vault,
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ledger = Path(tmpdir) / "created_resources.jsonl"
+            with GuardrailHttpProxy(gw, ledger_path=ledger) as proxy:
+                # 1) Out-of-scope browser_open blocked.
+                code, blocked = _post_json(
+                    f"{proxy.proxy_url}/__pentest__/browser_open",
+                    {"url": "http://example.invalid/"},
+                )
+                self.assertEqual(code, 403)
+                self.assertEqual(blocked.get("error"), "blocked_by_guardrail")
+
+                # 2) Authenticated browser_open returns DOM + console + external script.
+                code, obs = _post_json(
+                    f"{proxy.proxy_url}/__pentest__/browser_open",
+                    {"url": f"{self.base_url}/auth?q=hello_auth", "session_id": "admin"},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(obs["status"], 200)
+                self.assertIn("hello_auth", obs["dom_snippet"])
+
+                code, obs_js = _post_json(
+                    f"{proxy.proxy_url}/__pentest__/browser_open",
+                    {"url": f"{self.base_url}/xss?q=hi"},
+                )
+                self.assertEqual(code, 200)
+                self.assertTrue(any("app_loaded" in c for c in obs_js["consoles"]))
+                self.assertTrue(any(u.endswith("/app.js") for u in obs_js["external_scripts"]))
+
+                # 3) In-loop structured submit_poc confirms both GET and POST XSS immediately.
+                code, vr_get = _post_json(
+                    f"{proxy.proxy_url}/__pentest__/submit_poc",
+                    {
+                        "vuln_type": "XSS",
+                        "endpoint": f"{self.base_url}/auth",
+                        "parameter": "q",
+                        "session_id": "admin",
+                        "canary_marker": "xss_can_11223344",
+                        "read_request": {
+                            "method": "GET",
+                            "url": f"{self.base_url}/auth?q=%3Cimg%20src=x%20onerror=alert('xss_can_11223344')%3E",
+                        },
+                    },
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(vr_get["status"], "confirmed", vr_get)
+
+                code, vr_post = _post_json(
+                    f"{proxy.proxy_url}/__pentest__/submit_poc",
+                    {
+                        "vuln_type": "XSS",
+                        "endpoint": f"{self.base_url}/submit",
+                        "parameter": "name",
+                        "canary_marker": "xss_can_55667788",
+                        "read_request": {
+                            "method": "POST",
+                            "url": f"{self.base_url}/submit",
+                            "body": "name=<img src=x onerror=alert('xss_can_55667788')>",
+                        },
+                    },
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(vr_post["status"], "confirmed", vr_post)
+
+                # 4) Forwarding a mutation through proxy appends to created_resources.jsonl.
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy.proxy_url}))
+                req = urllib.request.Request(
+                    f"{self.base_url}/submit",
+                    data=b"name=ledger_test",
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                    method="POST",
+                )
+                with opener.open(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                self.assertTrue(ledger.is_file())
+                lines = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
+                self.assertTrue(any(item["method"] == "POST" and "/submit" in item["url"] for item in lines))
+
+    def test_cli_simple_flag_parses(self) -> None:
+        args = build_arg_parser().parse_args(["--url", "http://127.0.0.1/", "--simple"])
+        self.assertTrue(args.simple)
+
+
+if __name__ == "__main__":
+    unittest.main()
