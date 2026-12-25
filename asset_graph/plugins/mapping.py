@@ -1,0 +1,207 @@
+"""Mapping API adapters: FOFA, Hunter, Quake, Shodan for single-node pivot & multi-engine parallel expansion."""
+
+from __future__ import annotations
+
+import base64
+from typing import Any
+
+import httpx
+
+from ..models import normalize_domain, normalize_ip, normalize_service_url
+
+MAPPING_PLUGINS = ("mapping_fofa", "mapping_hunter", "mapping_quake", "mapping_shodan")
+
+
+def _esc(val: str) -> str:
+    return val.replace("\\", "\\\\").replace('"', '\\"').strip()
+
+
+def build_mapping_queries(intent_type: str, value: str) -> dict[str, str]:
+    """Translate a structured asset intent into native dialects for all 4 mapping engines."""
+    it = intent_type.strip().lower()
+    raw = value.strip()
+    if not raw:
+        return {}
+    if it == "raw":
+        return {p: raw for p in MAPPING_PLUGINS}
+    esc = _esc(raw)
+    if it == "domain":
+        d = normalize_domain(raw.lstrip("*.")) or raw
+        de = _esc(d)
+        return {
+            "mapping_fofa": f'domain="{de}" || cert="{de}"',
+            "mapping_hunter": f'domain.suffix="{de}" || cert.subject="{de}"',
+            "mapping_quake": f'domain:"{de}" OR cert:"{de}"',
+            "mapping_shodan": f'hostname:"{de}" OR ssl:"{de}"',
+        }
+    if it == "cert":
+        return {
+            "mapping_fofa": f'cert="{esc}"',
+            "mapping_hunter": f'cert.subject="{esc}"',
+            "mapping_quake": f'cert:"{esc}"',
+            "mapping_shodan": f'ssl.cert.subject.cn:"{esc}"',
+        }
+    if it == "favicon":
+        return {
+            "mapping_fofa": f'icon_hash="{esc}"',
+            "mapping_hunter": f'favicon.hash="{esc}"',
+            "mapping_quake": f'favicon:"{esc}"',
+            "mapping_shodan": f'http.favicon.hash:{esc}',
+        }
+    if it == "title":
+        return {
+            "mapping_fofa": f'title="{esc}"',
+            "mapping_hunter": f'web.title="{esc}"',
+            "mapping_quake": f'title:"{esc}"',
+            "mapping_shodan": f'http.title:"{esc}"',
+        }
+    if it == "ip":
+        ip = normalize_ip(raw) or raw
+        ie = _esc(ip)
+        return {
+            "mapping_fofa": f'ip="{ie}"',
+            "mapping_hunter": f'ip="{ie}"',
+            "mapping_quake": f'ip:"{ie}"',
+            "mapping_shodan": f'ip:{ie}',
+        }
+    raise ValueError(f"unsupported mapping intent_type: {intent_type}")
+
+
+def query_mapping_api(
+    plugin_key: str,
+    query: str,
+    *,
+    credentials: dict[str, Any],
+    config: dict[str, Any] | None = None,
+    size: int = 50,
+    timeout: float = 20.0,
+) -> list[dict[str, Any]]:
+    """Run one query against FOFA / Hunter / Quake / Shodan and normalize hits."""
+    cfg = config or {}
+    q = query.strip()
+    if not q:
+        return []
+    eff_size = max(1, min(int(size), 100))
+
+    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+        if plugin_key == "mapping_fofa":
+            email = str(credentials.get("email") or "").strip()
+            key = str(credentials.get("api_key") or "").strip()
+            if not key:
+                raise ValueError("mapping_fofa missing api_key")
+            qbase64 = base64.b64encode(q.encode("utf-8")).decode("ascii")
+            base = str(cfg.get("base_url") or "https://fofa.info/api/v1/search/all")
+            params: dict[str, Any] = {
+                "key": key,
+                "qbase64": qbase64,
+                "size": eff_size,
+                "fields": "host,ip,port,protocol,title",
+            }
+            if email:
+                params["email"] = email
+            resp = client.get(base, params=params)
+            resp.raise_for_status()
+            data = resp.json()
+            if data.get("error"):
+                raise RuntimeError(f"FOFA error: {data.get('errmsg') or data.get('error')}")
+            out = []
+            for row in data.get("results") or []:
+                host, ip, port, proto, title = (list(row) + ["", "", "", "", ""])[:5]
+                p_int = int(port) if str(port).isdigit() else 0
+                host_s = str(host or "").strip()
+                ip_s = normalize_ip(str(ip or ""))
+                proto_s = str(proto or "").strip().lower()
+                if "://" in host_s:
+                    url = host_s
+                else:
+                    scheme = proto_s if proto_s in ("http", "https") else ("https" if p_int in (443, 8443, 9443) else "http")
+                    target = host_s or ip_s
+                    if not target:
+                        continue
+                    url = f"{scheme}://{target}" if (":" in target and ip_s != target) or not p_int else f"{scheme}://{target}:{p_int}"
+                svc, svc_host, svc_port, _ = normalize_service_url(url)
+                if svc:
+                    dom = normalize_domain(svc_host) if not normalize_ip(svc_host) else ""
+                    out.append({"url": svc, "ip": ip_s, "domain": dom, "port": p_int or svc_port, "title": str(title or ""), "source": "mapping_fofa"})
+            return out
+
+        if plugin_key == "mapping_hunter":
+            key = str(credentials.get("api_key") or "").strip()
+            if not key:
+                raise ValueError("mapping_hunter missing api_key")
+            qb = base64.urlsafe_b64encode(q.encode("utf-8")).decode("ascii")
+            base = str(cfg.get("base_url") or "https://hunter.qianxin.com/openApi/search")
+            resp = client.get(base, params={"api-key": key, "search": qb, "page": 1, "page_size": eff_size})
+            resp.raise_for_status()
+            data = resp.json()
+            code = data.get("code")
+            if code is not None and int(code) != 200:
+                raise RuntimeError(f"Hunter error ({code}): {data.get('message') or ''}")
+            arr = (data.get("data") or {}).get("arr") or []
+            out = []
+            for item in arr:
+                ip_s = normalize_ip(str(item.get("ip") or ""))
+                p_int = int(item.get("port") or 0)
+                raw_url = str(item.get("url") or "").strip()
+                if not raw_url and ip_s and p_int:
+                    scheme = "https" if p_int in (443, 8443, 9443) else "http"
+                    raw_url = f"{scheme}://{ip_s}:{p_int}"
+                svc, svc_host, svc_port, _ = normalize_service_url(raw_url)
+                if svc:
+                    dom = normalize_domain(str(item.get("domain") or "") or (svc_host if not normalize_ip(svc_host) else ""))
+                    out.append({"url": svc, "ip": ip_s, "domain": dom, "port": p_int or svc_port, "title": str(item.get("web_title") or ""), "source": "mapping_hunter"})
+            return out
+
+        if plugin_key == "mapping_quake":
+            key = str(credentials.get("api_key") or "").strip()
+            if not key:
+                raise ValueError("mapping_quake missing api_key")
+            base = str(cfg.get("base_url") or "https://quake.360.net/api/v3/search/quake_service")
+            resp = client.post(base, headers={"X-QuakeToken": key}, json={"query": q, "start": 0, "size": eff_size})
+            resp.raise_for_status()
+            data = resp.json()
+            code = data.get("code")
+            if code is not None and str(code) not in ("0", "200"):
+                raise RuntimeError(f"Quake error ({code}): {data.get('message') or ''}")
+            out = []
+            for item in data.get("data") or []:
+                ip_s = normalize_ip(str(item.get("ip") or ""))
+                p_int = int(item.get("port") or 0)
+                svc_info = item.get("service") or {}
+                http_info = svc_info.get("http") or {}
+                host_s = str(http_info.get("host") or item.get("hostname") or "").strip()
+                scheme = "https" if "tls" in str(svc_info.get("name") or "").lower() or p_int in (443, 8443, 9443) else "http"
+                target = host_s or ip_s
+                if not target or not p_int:
+                    continue
+                svc, svc_host, svc_port, _ = normalize_service_url(f"{scheme}://{target}:{p_int}")
+                if svc:
+                    dom = normalize_domain(svc_host) if not normalize_ip(svc_host) else ""
+                    out.append({"url": svc, "ip": ip_s, "domain": dom, "port": p_int or svc_port, "title": str(http_info.get("title") or ""), "source": "mapping_quake"})
+            return out
+
+        if plugin_key == "mapping_shodan":
+            key = str(credentials.get("api_key") or "").strip()
+            if not key:
+                raise ValueError("mapping_shodan missing api_key")
+            base = str(cfg.get("base_url") or "https://api.shodan.io/shodan/host/search")
+            resp = client.get(base, params={"key": key, "query": q})
+            resp.raise_for_status()
+            data = resp.json()
+            if data.get("error"):
+                raise RuntimeError(f"Shodan error: {data.get('error')}")
+            out = []
+            for m in (data.get("matches") or [])[:eff_size]:
+                ip_s = normalize_ip(str(m.get("ip_str") or ""))
+                p_int = int(m.get("port") or 0)
+                if not ip_s or not p_int:
+                    continue
+                scheme = "https" if m.get("ssl") or p_int in (443, 8443, 9443) else "http"
+                svc, _, svc_port, _ = normalize_service_url(f"{scheme}://{ip_s}:{p_int}")
+                if svc:
+                    hnames = [normalize_domain(str(x)) for x in (m.get("hostnames") or []) if normalize_domain(str(x))]
+                    title = str((m.get("http") or {}).get("title") or "")
+                    out.append({"url": svc, "ip": ip_s, "domain": hnames[0] if hnames else "", "port": p_int or svc_port, "title": title, "source": "mapping_shodan"})
+            return out
+
+    raise ValueError(f"unsupported mapping plugin: {plugin_key}")

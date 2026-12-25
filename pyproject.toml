@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loop-pentest"
+version = "0.1.0"
+description = "Dual-loop AI penetration testing orchestrator wrapping local Pi and OmO CLI harnesses"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+playwright = ["playwright>=1.40"]
+
+[project.scripts]
+loop-pentest = "loop_pentest.cli:main"
+loop-pentest-mcp = "loop_pentest.mcp_server:main"
+
+[tool.setuptools.packages.find]
+include = ["loop_pentest*"]
+
+[tool.setuptools.package-data]
+loop_pentest = ["pi_extensions/*.mjs"]

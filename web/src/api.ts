@@ -1,0 +1,96 @@
+import axios from 'axios'
+
+const TOKEN_KEY = 'ag_auth_token'
+
+export const getToken = (): string => localStorage.getItem(TOKEN_KEY) || ''
+export const setToken = (tok: string): void => {
+  if (tok) localStorage.setItem(TOKEN_KEY, tok)
+  else localStorage.removeItem(TOKEN_KEY)
+}
+
+export const http = axios.create({
+  baseURL: '/api/v1',
+  timeout: 30000,
+})
+
+http.interceptors.request.use((cfg) => {
+  const tok = getToken()
+  if (tok) cfg.headers.Authorization = `Bearer ${tok}`
+  return cfg
+})
+
+http.interceptors.response.use(
+  (res) => res,
+  (err) => {
+    if (err?.response?.status === 401 && !err.config?.url?.includes('/auth/login')) {
+      setToken('')
+      window.dispatchEvent(new Event('ag-auth-expired'))
+    }
+    return Promise.reject(err)
+  },
+)
+
+export const api = {
+  login: (username: string, password: string) => http.post('/auth/login', { username, password }).then((r) => r.data),
+  logout: () => http.post('/auth/logout').then((r) => r.data),
+  me: () => http.get('/auth/me').then((r) => r.data),
+
+  listProjects: () => http.get('/projects').then((r) => r.data),
+  createProject: (data: any) => http.post('/projects', data).then((r) => r.data),
+  updateProject: (pid: string, patch: any) => http.patch(`/projects/${pid}`, patch).then((r) => r.data),
+  deleteProject: (pid: string) => http.delete(`/projects/${pid}`).then((r) => r.data),
+  overview: (pid: string) => http.get(`/projects/${pid}/overview`).then((r) => r.data),
+
+  listNodes: (pid: string, params: Record<string, any>) => http.get(`/projects/${pid}/nodes`, { params }).then((r) => r.data),
+  getNode: (nid: string) => http.get(`/nodes/${nid}`).then((r) => r.data),
+  patchNode: (nid: string, patch: any) => http.patch(`/nodes/${nid}`, patch).then((r) => r.data),
+  getJsDiff: (nid: string) => http.get(`/nodes/${nid}/js-diff`).then((r) => r.data),
+  pivotNode: (nid: string, plugin_key: string, query: string) => http.post(`/nodes/${nid}/pivot`, { plugin_key, query }).then((r) => r.data),
+
+  listClusters: (pid: string) => http.get(`/projects/${pid}/clusters`).then((r) => r.data),
+  splitCluster: (cid: string, node_ids: string[]) => http.post(`/clusters/${cid}/split`, { node_ids }).then((r) => r.data),
+  mergeClusters: (cluster_ids: string[], representative_node_id?: string) =>
+    http.post('/clusters/merge', { cluster_ids, representative_node_id }).then((r) => r.data),
+  listSubnets: (pid: string) => http.get(`/projects/${pid}/subnets`).then((r) => r.data),
+
+  getGraph: (pid: string, params: Record<string, any>) => http.get(`/projects/${pid}/graph`, { params }).then((r) => r.data),
+
+  listChanges: (pid: string, params: Record<string, any>) => http.get(`/projects/${pid}/changes`, { params }).then((r) => r.data),
+  ackChange: (cid: number) => http.post(`/changes/${cid}/ack`).then((r) => r.data),
+  overlaps: () => http.get('/overlaps').then((r) => r.data),
+
+  listRuns: (pid: string) => http.get(`/projects/${pid}/runs`).then((r) => r.data),
+  triggerRun: (pid: string, payload: any) => http.post(`/projects/${pid}/runs`, payload).then((r) => r.data),
+  getRun: (rid: string) => http.get(`/runs/${rid}`).then((r) => r.data),
+  seedFanout: (rid: string) => http.get(`/runs/${rid}/seed-fanout`).then((r) => r.data),
+  resumeRun: (rid: string) => http.post(`/runs/${rid}/resume`).then((r) => r.data),
+  cancelRun: (rid: string) => http.post(`/runs/${rid}/cancel`).then((r) => r.data),
+  importText: (pid: string, payload: any) => http.post(`/projects/${pid}/imports/text`, payload).then((r) => r.data),
+  importFile: (pid: string, form: FormData) => http.post(`/projects/${pid}/imports`, form).then((r) => r.data),
+
+  listSources: () => http.get('/sources').then((r) => r.data),
+  updateSource: (plugin_key: string, patch: any) => http.put(`/sources/${plugin_key}`, patch).then((r) => r.data),
+  testWebhook: () => http.post('/sources/webhook_generic/test').then((r) => r.data),
+
+  listSuppression: (project_id?: string) => http.get('/suppression-rules', { params: { project_id } }).then((r) => r.data),
+  createSuppression: (payload: any) => http.post('/suppression-rules', payload).then((r) => r.data),
+  deleteSuppression: (rid: string) => http.delete(`/suppression-rules/${rid}`).then((r) => r.data),
+
+  listBlacklist: () => http.get('/blacklist').then((r) => r.data),
+  addBlacklist: (payload: any) => http.post('/blacklist', payload).then((r) => r.data),
+  deleteBlacklist: (bid: string) => http.delete(`/blacklist/${bid}`).then((r) => r.data),
+
+  getRules: () => http.get('/rules/signatures').then((r) => r.data),
+  saveRules: (yaml_text: string) => http.put('/rules/signatures', { yaml_text }).then((r) => r.data),
+  applyDefaultTemplates: (pid: string) => http.post(`/projects/${pid}/templates/apply-defaults`).then((r) => r.data),
+
+  listTools: () => http.get('/tools').then((r) => r.data),
+  runCliTool: (pid: string, payload: any) => http.post(`/projects/${pid}/tools/run`, payload).then((r) => r.data),
+
+  getDorks: (pid: string, domain?: string) => http.get(`/projects/${pid}/dorks`, { params: domain ? { domain } : {} }).then((r) => r.data),
+  runFreeIntel: (pid: string, payload: any) => http.post(`/projects/${pid}/free-intel/run`, payload).then((r) => r.data),
+  previewMappingQueries: (pid: string, intent_type: string, value: string) => http.get(`/projects/${pid}/mapping/queries`, { params: { intent_type, value } }).then((r) => r.data),
+  expandMapping: (pid: string, payload: any) => http.post(`/projects/${pid}/mapping/expand`, payload).then((r) => r.data),
+
+  exportUrl: (pid: string, fmt: string) => `/api/v1/projects/${pid}/export?format=${fmt}`,
+}

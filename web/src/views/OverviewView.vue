@@ -1,0 +1,331 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { api } from '../api'
+import {
+  CATEGORY_LABEL,
+  CHANGE_TYPE_LABEL,
+  KIND_LABEL,
+  LIVENESS_LABEL,
+  SEVERITY_LABEL,
+  SEVERITY_TYPE,
+  TRIAGE_LABEL,
+  TRIAGE_TYPE,
+  formatPriorityReason,
+  lbl,
+  scoreLevel,
+} from '../labels'
+
+const props = defineProps<{ projectId: string }>()
+const emit = defineEmits<{
+  (e: 'navigate', view: 'overview' | 'assets' | 'clusters' | 'graph' | 'runs' | 'settings'): void
+  (e: 'open-node', nodeId: string): void
+  (e: 'open-graph', nodeId: string): void
+}>()
+
+const overview = ref<any>(null)
+const topAssets = ref<any[]>([])
+const overlaps = ref<any[]>([])
+const changeTab = ref<'instant' | 'daily_digest'>('instant')
+const changes = ref<any[]>([])
+const fanout = ref<Record<string, any>>({})
+
+async function refresh() {
+  if (!props.projectId) return
+  const [ov, top, ovl, ch] = await Promise.all([
+    api.overview(props.projectId),
+    api.listNodes(props.projectId, { kind: 'service', only_rep: false, hide_suppressed: true, limit: 10 }),
+    api.overlaps(),
+    api.listChanges(props.projectId, { digest_bucket: changeTab.value, limit: 100 }),
+  ])
+  overview.value = ov
+  topAssets.value = (top?.items || []).slice().sort((a: any, b: any) => Number(b.priority_score || 0) - Number(a.priority_score || 0))
+  overlaps.value = ovl
+  changes.value = ch
+  fanout.value = ov?.latest_run?.seed_fanout || {}
+}
+
+watch(() => [props.projectId, changeTab.value], refresh, { immediate: true })
+
+const totalNodes = computed(() => {
+  const kinds = overview.value?.kinds || {}
+  return Object.values(kinds).reduce((a: number, b: any) => a + Number(b || 0), 0)
+})
+
+const fanoutRows = computed(() =>
+  Object.entries(fanout.value).map(([seed, stat]: [string, any]) => ({ seed, ...stat })),
+)
+
+async function ack(id: number) {
+  await api.ackChange(id)
+  ElMessage.success('已标记为已读')
+  refresh()
+}
+
+async function muteRule(row: any) {
+  await api.createSuppression({
+    project_id: props.projectId,
+    name: `静默-${lbl(CHANGE_TYPE_LABEL, row.change_type)}-${row.id}`,
+    match_json: { key_regex: row.diff?.from_service || row.summary?.slice(0, 24) || row.change_type },
+    action: 'mute_alerts',
+  })
+  ElMessage.success('已添加静默规则，后续同类信号不再打扰')
+  refresh()
+}
+</script>
+
+<template>
+  <div>
+    <!-- 核心资产漏斗 KPI -->
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">实测节点总数</div>
+        <div class="kpi-value">{{ totalNodes }}</div>
+        <div class="kpi-tip">域名 / 服务 / IP / 接口 / JS</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">在线服务数</div>
+        <div class="kpi-value">{{ overview?.kinds?.service || 0 }}</div>
+        <div class="kpi-tip">纳入评估的 Web/端口服务</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">业务存活</div>
+        <div class="kpi-value" style="color:#0284c7">{{ overview?.liveness?.biz_alive || 0 }}</div>
+        <div class="kpi-tip">确认有真实业务页面响应</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">疑似影子资产</div>
+        <div class="kpi-value" style="color:#d97706">{{ overview?.shadow_assets || 0 }}</div>
+        <div class="kpi-tip">证书/JS/历史线索派生</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">高危未读信号</div>
+        <div class="kpi-value" style="color:#dc2626">{{ overview?.instant_unread || 0 }}</div>
+        <div class="kpi-tip">需优先确认的新增风险</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">业务指纹簇</div>
+        <div class="kpi-value">{{ overview?.biz_clusters || 0 }}</div>
+        <div class="kpi-tip">相似服务已归并去重</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">通用默认隔离</div>
+        <div class="kpi-value" style="color:#64748b">{{ overview?.generic_clusters || 0 }}</div>
+        <div class="kpi-tip">Nginx 默认页等噪点已隔离</div>
+      </div>
+    </div>
+
+    <!-- 快捷操作入口 -->
+    <div class="quick-actions">
+      <span style="font-weight:700;color:#0369a1;margin-right:4px">常用操作：</span>
+      <el-button type="primary" size="small" @click="emit('navigate', 'runs')">+ 导入资产 / 发起扫描</el-button>
+      <el-button size="small" @click="emit('navigate', 'assets')">查看全部资产清单</el-button>
+      <el-button size="small" @click="emit('navigate', 'graph')">打开资产关系图谱</el-button>
+      <el-button size="small" plain @click="emit('navigate', 'settings')">系统配置（范围 / API / 告警）</el-button>
+      <span style="margin-left:auto;font-size:12px;color:#64748b">点击「详情」查看完整证据</span>
+    </div>
+
+    <!-- 14 项能力实时态势条 -->
+    <div class="card" style="padding:10px 14px;margin-bottom:14px">
+      <div style="display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:12px;color:#475569">
+        <strong style="color:#0f172a">关联态势：</strong>
+        <span>需登录/受限 <b>{{ overview?.liveness?.auth_gated || 0 }}</b></span>
+        <span>测试↔生产配对 <b>{{ overview?.edge_counts?.env_pair || 0 }}</b></span>
+        <span>疑似源站 IP <b>{{ overview?.edge_counts?.origin_candidate || 0 }}</b></span>
+        <span>SSO 同源关联 <b>{{ overview?.edge_counts?.sso_linked || 0 }}</b></span>
+        <span>前后台串联 <b>{{ overview?.edge_counts?.c_b_hint || 0 }}</b></span>
+        <span>二开特征组 <b>{{ overview?.edge_counts?.custom_sig_group || 0 }}</b></span>
+        <span>微服务边界 <b>{{ overview?.edge_counts?.service_boundary || 0 }}</b></span>
+        <span>403 归属 <b>{{ (overview?.status_classes?.hard_block_403 || 0) + (overview?.status_classes?.proxy_rule_403 || 0) + (overview?.status_classes?.app_auth_403 || 0) }}</b></span>
+        <span>404 归属 <b>{{ (overview?.status_classes?.bare_server_404 || 0) + (overview?.status_classes?.framework_404 || 0) + (overview?.status_classes?.gateway_404 || 0) + (overview?.status_classes?.cdn_waf_404 || 0) }}</b></span>
+        <span>301/跳转 <b>{{ overview?.status_classes?.redirect || 0 }}</b></span>
+        <span>多版本 API <b>{{ overview?.version_coexistence_count || 0 }}</b></span>
+        <span>JS 快照 <b>{{ overview?.js_snapshots || 0 }}</b></span>
+        <span>黑名单规则 <b>{{ overview?.blacklist_count || 0 }}</b></span>
+        <span>降噪规则 <b>{{ overview?.suppression_rules_count || 0 }}</b></span>
+        <span>鉴权离群点 <b style="color:#dc2626">{{ overview?.auth_outliers || 0 }}</b></span>
+      </div>
+    </div>
+
+    <!-- 最核心：哪些资产有价值、为什么 -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">重点高价值资产 Top 10（为什么值得优先看）</div>
+          <div class="card-sub">按综合价值分自动排序，直接列出每项资产的加分与降权理由，帮你快速锁定最值得跟进的目标</div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <el-button size="small" @click="refresh">刷新</el-button>
+          <el-button size="small" type="primary" plain @click="emit('navigate', 'assets')">全部资产 →</el-button>
+        </div>
+      </div>
+      <el-empty v-if="topAssets.length === 0" description="当前项目还没有服务资产，先去「导入资产与任务」添加目标吧" :image-size="64">
+        <el-button type="primary" size="small" @click="emit('navigate', 'runs')">去导入资产</el-button>
+      </el-empty>
+      <el-table v-else :data="topAssets" size="small" stripe @row-click="(row: any) => emit('open-node', row.id)" style="cursor:pointer">
+        <el-table-column label="价值分" width="95" sortable prop="priority_score">
+          <template #default="{ row }">
+            <span
+              class="score-pill"
+              :style="{ color: scoreLevel(row.priority_score || 0).color, background: scoreLevel(row.priority_score || 0).bg }"
+            >
+              {{ row.priority_score || 0 }} · {{ scoreLevel(row.priority_score || 0).label }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="canonical_key" label="资产地址" min-width="180" class-name="mono" show-overflow-tooltip />
+        <el-table-column label="类别 / 存活" width="120">
+          <template #default="{ row }">
+            <div style="font-size:12px;color:#334155">{{ lbl(CATEGORY_LABEL, row.asset_category) }}</div>
+            <el-tag
+              size="small"
+              :type="row.liveness_tier === 'biz_alive' ? 'success' : row.liveness_tier === 'auth_gated' ? 'warning' : 'info'"
+              style="margin-top:2px"
+            >
+              {{ lbl(LIVENESS_LABEL, row.liveness_tier) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="为什么有价值（打分理由）" min-width="340">
+          <template #default="{ row }">
+            <template v-if="row.priority_reasons?.length">
+              <span
+                v-for="r in row.priority_reasons"
+                :key="r"
+                class="reason-tag"
+                :class="{ neg: !formatPriorityReason(r).positive }"
+              >
+                {{ formatPriorityReason(r).text }}
+              </span>
+            </template>
+            <span v-else style="color:#94a3b8;font-size:12px">基础发现资产，暂无特殊高危加分项</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="研判" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="TRIAGE_TYPE[row.triage_status] || 'info'">
+              {{ lbl(TRIAGE_LABEL, row.triage_status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="115" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" link type="primary" @click.stop="emit('open-node', row.id)">详情</el-button>
+            <el-button size="small" link type="info" @click.stop="emit('open-graph', row.id)">图谱</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <!-- 今日变化 -->
+    <div class="card">
+      <div class="card-head" style="margin-bottom:6px">
+        <div style="flex:1;min-width:260px">
+          <el-tabs v-model="changeTab">
+            <el-tab-pane :label="`即时高危信号 · 未读 ${overview?.instant_unread || 0}`" name="instant" />
+            <el-tab-pane :label="`每日巡检摘要 · 未读 ${overview?.daily_digest_unread || 0}`" name="daily_digest" />
+          </el-tabs>
+        </div>
+        <el-button size="small" @click="refresh">刷新</el-button>
+      </div>
+
+      <el-table :data="changes" size="small" stripe max-height="360">
+        <el-table-column type="expand">
+          <template #default="{ row }">
+            <div style="padding:10px 18px;background:#f8fafc">
+              <div v-if="row.change_type === 'js_bundle_changed'">
+                <div style="font-weight:600;margin-bottom:6px">JS 脚本变更明细</div>
+                <div v-if="row.diff?.added_endpoints?.length">
+                  新增接口：<span v-for="ep in row.diff.added_endpoints" :key="ep" class="diff-add mono">+ {{ ep }}</span>
+                </div>
+                <div v-if="row.diff?.removed_endpoints?.length">
+                  移除接口：<span v-for="ep in row.diff.removed_endpoints" :key="ep" class="diff-del mono">- {{ ep }}</span>
+                </div>
+                <div v-if="row.diff?.added_env_hosts?.length">
+                  新增环境域：<span v-for="h in row.diff.added_env_hosts" :key="h" class="diff-add mono">+ {{ h }}</span>
+                </div>
+                <div v-if="row.diff?.added_routes?.length">
+                  新增路由：<span v-for="r in row.diff.added_routes" :key="r" class="diff-add mono">+ {{ r }}</span>
+                </div>
+                <div v-if="row.diff?.added_sourcemap_sources?.length">
+                  新增源码映射：<span v-for="s in row.diff.added_sourcemap_sources" :key="s" class="diff-add mono">+ {{ s }}</span>
+                </div>
+              </div>
+              <pre v-else class="mono" style="margin:0;white-space:pre-wrap">{{ JSON.stringify(row.diff, null, 2) }}</pre>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="等级" width="95">
+          <template #default="{ row }">
+            <el-tag :type="SEVERITY_TYPE[row.severity] || 'info'" size="small">{{ lbl(SEVERITY_LABEL, row.severity) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="变化类型" width="150">
+          <template #default="{ row }">{{ lbl(CHANGE_TYPE_LABEL, row.change_type) }}</template>
+        </el-table-column>
+        <el-table-column prop="summary" label="变更说明" min-width="220" show-overflow-tooltip />
+        <el-table-column label="状态" width="75">
+          <template #default="{ row }">
+            <el-tag v-if="row.acknowledged" size="small" type="success">已读</el-tag>
+            <el-tag v-else size="small" type="warning">未读</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="145">
+          <template #default="{ row }">
+            <el-button v-if="!row.acknowledged" size="small" link type="primary" @click="ack(row.id)">标记已读</el-button>
+            <el-button size="small" link type="info" @click="muteRule(row)">静默同类</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <!-- 底部紧凑双列：跨项目重叠 + 种子展开统计 -->
+    <div class="two-col-grid">
+      <div class="card" style="margin-bottom:0">
+        <div class="card-head">
+          <div>
+            <div class="card-title">跨项目共享重叠提醒</div>
+            <div class="card-sub">不同项目共用同一非高扇出 IP 或 TLS 证书，提示潜在关联资产</div>
+          </div>
+        </div>
+        <el-empty v-if="overlaps.length === 0" description="暂无跨项目共享 IP / 证书" :image-size="52" />
+        <el-table v-else :data="overlaps" size="small" max-height="220">
+          <el-table-column label="类型" width="70">
+            <template #default="{ row }">{{ lbl(KIND_LABEL, row.kind) }}</template>
+          </el-table-column>
+          <el-table-column prop="canonical_key" label="共享标识" min-width="130" class-name="mono" />
+          <el-table-column prop="project_count" label="涉及项目" width="80" />
+          <el-table-column label="项目名称" min-width="150">
+            <template #default="{ row }">
+              <el-tag
+                v-for="p in row.projects"
+                :key="p"
+                size="small"
+                effect="light"
+                style="margin:2px 4px 2px 0;color:#0369a1;border-color:#bae6fd;background:#e0f2fe"
+              >
+                {{ p }}
+              </el-tag>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+
+      <div class="card" style="margin-bottom:0">
+        <div class="card-head">
+          <div>
+            <div class="card-title">最近一轮种子展开统计</div>
+            <div class="card-sub">每个初始种子自动裂变出多少关联节点、新服务和新接口</div>
+          </div>
+        </div>
+        <el-empty v-if="fanoutRows.length === 0" description="执行一次扫描后显示展开效果" :image-size="52" />
+        <el-table v-else :data="fanoutRows" size="small" max-height="220">
+          <el-table-column prop="seed" label="初始种子" class-name="mono" show-overflow-tooltip />
+          <el-table-column prop="discovered_nodes" label="裂变节点" width="85" />
+          <el-table-column prop="new_services" label="新服务" width="75" />
+          <el-table-column prop="new_endpoints" label="新接口" width="75" />
+        </el-table>
+      </div>
+    </div>
+  </div>
+</template>
