@@ -226,6 +226,103 @@ class TestXssL2Verifier(unittest.TestCase):
         after = profiles()
         self.assertEqual(after - before, set())
 
+    def test_reflected_post_and_animationstart_and_raw_fragment_in_chromium(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        from urllib.parse import parse_qs
+
+        class ExtraHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def _html(self, body: str) -> None:
+                data = body.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if self.path.startswith("/frag"):
+                    self._html(
+                        '<!doctype html><div id="o"></div>'
+                        '<script>document.getElementById("o").innerHTML = decodeURIComponent(location.hash.slice(1));</script>'
+                    )
+                elif self.path.startswith("/anim"):
+                    qs = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+                    self._html(f'<!doctype html><div>{qs.get("q", [""])[0]}</div>')
+                else:
+                    self._html("<!doctype html>ok")
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", "0") or "0")
+                raw = self.rfile.read(n).decode("utf-8", errors="replace") if n else ""
+                user = parse_qs(raw).get("username", [""])[0]
+                self._html(f'<!doctype html><div class="err">{user}</div>')
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ExtraHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            gateway = GuardrailGateway(
+                ScopePolicy(allowed_hosts=("127.0.0.1",), max_qps=1000),
+                UrllibTransport(timeout_seconds=5.0),
+            )
+            with XssVerifier() as verifier:
+                # 1) Reflected POST form (L42)
+                post_finding = Finding(
+                    vuln_type="XSS",
+                    severity="high",
+                    endpoint=f"{base_url}/login",
+                    parameter="username",
+                    title="reflected post",
+                    evidence="",
+                    repro_request="POST /login (Content-Type: application/x-www-form-urlencoded) body: username=<img src=x onerror=alert('xss_can_11223344')>&password=x",
+                    model_id="m",
+                    round_idx=1,
+                    evidence_marker="xss_can_11223344",
+                )
+                post_res = verifier.verify(post_finding, {base_url}, requester=gateway, allowed_hosts=("127.0.0.1",))
+                self.assertEqual(post_res.status, "confirmed", post_res.reason)
+
+                # 2) Raw #fragment DOM XSS (L12)
+                frag_finding = Finding(
+                    vuln_type="XSS",
+                    severity="high",
+                    endpoint=f"{base_url}/frag",
+                    parameter="hash",
+                    title="frag xss",
+                    evidence="",
+                    repro_request="GET /frag#<img src=x onerror=alert('xss_can_55667788')>",
+                    model_id="m",
+                    round_idx=1,
+                    evidence_marker="xss_can_55667788",
+                )
+                frag_res = verifier.verify(frag_finding, {base_url}, requester=gateway, allowed_hosts=("127.0.0.1",))
+                self.assertEqual(frag_res.status, "confirmed", frag_res.reason)
+
+                # 3) onanimationstart activation (L24)
+                anim_finding = Finding(
+                    vuln_type="XSS",
+                    severity="high",
+                    endpoint=f"{base_url}/anim",
+                    parameter="q",
+                    title="anim xss",
+                    evidence="",
+                    repro_request="GET /anim?q=%3Cdiv%20onanimationstart%3Dconsole.log%28%27xss_can_99aabbcc%27%29%3Ex%3C%2Fdiv%3E",
+                    model_id="m",
+                    round_idx=1,
+                    evidence_marker="xss_can_99aabbcc",
+                )
+                anim_res = verifier.verify(anim_finding, {base_url}, requester=gateway, allowed_hosts=("127.0.0.1",))
+                self.assertEqual(anim_res.status, "confirmed", anim_res.reason)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

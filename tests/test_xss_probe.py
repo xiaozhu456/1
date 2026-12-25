@@ -412,6 +412,124 @@ class TestXssDifferentialProbe(unittest.TestCase):
         self.assertIn("Priority: high", rendered)
         self.assertIn("External JS (/static/app.js)", rendered)
 
+    def test_verifier_post_compound_fragment_noise_and_timeout_fixes(self) -> None:
+        from loop_pentest import Finding
+        from loop_pentest.verifiers.xss_verifier import (
+            XssVerifier,
+            _BrowserObservation,
+            _fallback_payloads,
+            _materialize_request,
+            _parse_compound_request,
+            _parse_request,
+        )
+        from loop_pentest.verifiers.base import VerifyResult
+
+        base = {"http://192.168.111.20"}
+        f = Finding(
+            vuln_type="XSS",
+            severity="high",
+            endpoint="http://192.168.111.20/level23/index.php",
+            parameter="comment",
+            title="t",
+            evidence="",
+            repro_request='POST /level23/comment.php with {"author":"a","comment":"<img src=x onerror=alert(\'xss_can_11223344\')>"} then GET /level23/index.php',
+            model_id="m",
+            round_idx=1,
+            evidence_marker="xss_can_11223344",
+            stored=True,
+        )
+        setup, read = _parse_compound_request(f.repro_request, f, base)
+        assert setup is not None and read is not None
+        self.assertEqual(setup.method, "POST")
+        self.assertEqual(setup.url, "http://192.168.111.20/level23/comment.php")
+        self.assertTrue(setup.body.startswith('{"author"'))
+        self.assertEqual(read.method, "GET")
+        self.assertEqual(read.url, "http://192.168.111.20/level23/index.php")
+
+        # Parenthetical Content-Type + `body:` prefix (L42) and `with body` (L3/L27/L29).
+        p42 = _parse_request(
+            "POST /level42/index.php (Content-Type: application/x-www-form-urlencoded) body: username=<img src=x>&password=x",
+            f,
+            base,
+        )
+        assert p42 is not None
+        self.assertEqual(p42.body, "username=<img src=x>&password=x")
+
+        p29 = _parse_request(
+            "POST /level29/index.php with body author=a&text=%3Csvg%3E",
+            f,
+            base,
+        )
+        assert p29 is not None
+        self.assertEqual(p29.body, "author=a&text=%3Csvg%3E")
+
+        # Raw URL fragment mutation (L12).
+        frag_finding = Finding(
+            vuln_type="XSS",
+            severity="high",
+            endpoint="http://192.168.111.20/level12/index.php",
+            parameter="hash",
+            title="frag",
+            evidence="",
+            repro_request="GET /level12/index.php#<img src=x onerror=alert('xss_can_7b1c4e90')>",
+            model_id="m",
+            round_idx=1,
+            evidence_marker="xss_can_7b1c4e90",
+        )
+        frag_req = _parse_request(frag_finding.repro_request, frag_finding, base)
+        assert frag_req is not None
+        ctrl_frag = _materialize_request(frag_req, frag_finding, "ctrl_1234", control=True)
+        pay_frag = _materialize_request(frag_req, frag_finding, "xss_can_deadbeef", control=False)
+        self.assertTrue(ctrl_frag.url.endswith("#ctrl_1234"))
+        self.assertIn("xss_can_deadbeef", pay_frag.url)
+        self.assertNotIn("7b1c4e90", pay_frag.url)
+
+        # Backtick template fallback preservation (L33).
+        bt_fbs = _fallback_payloads("xss_can_12345678", "'-alert`xss_can_12345678`-'")
+        self.assertTrue(any("alert`xss_can_12345678`" in fb for fb in bt_fbs))
+
+        # Benign console echo in control does not mask stronger dialog/DOM execution (L14/L21).
+        ctrl_console = _BrowserObservation(triggered=True, consoles=["query=ctrl_aaaa"])
+        pay_dialog = _BrowserObservation(triggered=True, dialogs=["xss_can_bbbb"])
+        self.assertFalse(
+            XssVerifier._has_matching_control_noise(ctrl_console, "ctrl_aaaa", pay_dialog, "xss_can_bbbb")
+        )
+        # Same-channel console noise or DOM marker noise still fails closed.
+        pay_console = _BrowserObservation(triggered=True, consoles=["xss_can_bbbb"])
+        self.assertTrue(
+            XssVerifier._has_matching_control_noise(ctrl_console, "ctrl_aaaa", pay_console, "xss_can_bbbb")
+        )
+        ctrl_dom = _BrowserObservation(triggered=True, dom_marker="ctrl_aaaa")
+        self.assertTrue(
+            XssVerifier._has_matching_control_noise(ctrl_dom, "ctrl_aaaa", pay_dialog, "xss_can_bbbb")
+        )
+
+        # Navigation timeout never falsely degrades to negative/html_escape (L45).
+        v = XssVerifier()
+        l1_neg = VerifyResult(
+            status="negative",
+            layer="L1_http",
+            canary="xss_can_12345678",
+            control_triggered=False,
+            payload_triggered=False,
+            block_layer="html_escape",
+            reason="escaped",
+            raw_evidence="raw",
+        )
+        degraded = v._degrade_to_l1(
+            l1_neg,
+            finding=f,
+            requester=None,  # type: ignore[arg-type]
+            allowed_hosts=("192.168.111.20",),
+            canary="xss_can_12345678",
+            control_token="ctrl_1234",
+            repro=read,
+            setup=setup,
+            error=RuntimeError("payload=navigation_error:TimeoutError:Page.goto: Timeout 8000ms exceeded"),
+        )
+        self.assertEqual(degraded.status, "candidate")
+        self.assertEqual(degraded.block_layer, "env_unavailable")
+
 
 if __name__ == "__main__":
     unittest.main()

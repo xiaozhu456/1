@@ -61,3 +61,13 @@
 - 需补回归用例：否
 - 失败/备注：实测 `verifier_regression_v6.json` `180.09s` → **`33.18s`（5.43× 加速）**、`verifier_holdout_v6.json` `22.28s` → **`4.89s`（4.55× 加速）**，精度保持 `13/13 TP, 0 FP` 与 `2/2 TP, 0 FP`。
 
+## [STAGE-005] 验证器补齐 POST/复合请求/裸 Fragment/事件激活/对照噪声/超时降级
+
+- 状态：promoted（2026-12-25；三套本地基准与真实 Chromium 单测通过，待 `192.168.111.20` 复测确认端到端涨幅）
+- 来源：50 关真黑盒复盘（`192.168.111.20`，2026-12-25）
+- 归因类别：验证器 + 运行时提示词契约
+- 机制假设：50 关未 confirmed 的 24 关里，23 关为验证器/契约问题（8 关 POST/存储解析失败、L12 裸 `#fragment`、L24 `onanimationstart`、L33 反引号模板、L14/L21 控制台回显噪声、L45 超时误标 `html_escape`、L48 `innerText` 假 oracle）。
+- 拟改小节：`loop_pentest/verifiers/xss_verifier.py`、`loop_pentest/pi_runtime.py`
+- 需补回归用例：是（已补 `tests/test_xss_probe.py` 单测与 `tests/test_xss_l2_verifier.py` 真实 Chromium 反射 `POST` / 裸 `#fragment` / `onanimationstart` 集成测试）
+- 失败/备注：待补 `mcp_server.py` 专项参数透传与有状态测试自动清理钩子。
+

@@ -116,3 +116,25 @@
 - 验证结果：
   - `rsi/xss/verifier_realworld_v0.json`：`tp=5 fn=0 fp=0 tn=5 unresolved=0`（**`13.25s`**）。
   - 全量 XSS pytest（含真实 Chromium L2 与 `test_xss_eval`）：**57 passed, 37 subtests passed (108.36s)**。
+
+## STAGE-005（50 关真黑盒复盘驱动：POST/复合请求/裸 Fragment/事件激活/对照噪声/超时降级）
+
+- 日期：2026-12-25。
+- 来源：`192.168.111.20` 50 关纯黑盒实测（`26/50` confirmed、`49/50` 挖出机制，`23/24` 未确认卡在验证器/契约）。
+- 改动摘要：
+  - `loop_pentest/verifiers/xss_verifier.py`：
+    - `_normalize_body_text` + `_parse_compound_request`：兼容 Worker 常见 `with body`、`body:`、`(Content-Type: ...)` 及复合 `POST ... ; then GET ...`（解决 L3/18/23/27/29/42/43）；stored 模式下若 `repro_request` 误填 `POST` 且无 `then GET`，自动转 `GET <read_url>`；
+    - `route_handler` 支持非存储型 `POST/PUT/PATCH` 在 Playwright 内原样发起（保留同源、CSP 与 SessionVault 头，解决 L42）；
+    - `_parse_request` + `_materialize_request` 支持 `GET` 未编码空格及裸 `#fragment`（如 `#<img src=x onerror=...>`，解决 L12）；
+    - `_activate_payload` 新增 `onanimationstart`、`ontoggle`、`onpointerenter`、`onmouseenter`（解决 L24）；
+    - `_fallback_payloads` 保留 `` alert` `` / `` console.log` `` 反引号模板调用（解决 L33）；
+    - `_has_matching_control_noise`：当对照组仅命中弱通道 `console.log`（应用调试日志回显）而载荷命中 `dom_marker`/`dialog` 时不再误压制（解决 L14/L21；同通道及 `/noise` DOM 噪声仍 fail-closed）；
+    - `_degrade_to_l1`：导航超时/`navigation_error` 不再误降级为 `negative/html_escape`，统一标 `candidate/env_unavailable`（解决 L45）。
+  - `loop_pentest/pi_runtime.py`：XSS 提示词补充禁止用 `document.body.innerText` 当 oracle（L48）、stored XSS 必须拆分 `setup_request(POST)` 与 `repro_request(GET)`。
+  - 单测与真实 Chromium 集成测试：`tests/test_xss_probe.py`、`tests/test_xss_l2_verifier.py`。
+- 验证结果：
+  - `rsi/xss/verifier_regression_v7.json`：`tp=13 fn=0 fp=0 tn=13 unresolved=0`。
+  - `rsi/xss/verifier_holdout_v7.json`：`tp=2 fn=0 fp=0 tn=2 unresolved=0`（`4.43s`）。
+  - `rsi/xss/verifier_realworld_v1.json`：`tp=5 fn=0 fp=0 tn=5 unresolved=0`（`12.33s`）。
+  - 修复后复测 `tests/test_xss_probe.py tests/test_xss_l2_verifier.py`：**21 passed, 26 subtests passed (94.98s)**（含真实 Chromium 下的反射型 `POST`、裸 `#fragment`、`onanimationstart` 三项全绿）。
+  - 注：尚未对 `192.168.111.20` 复跑第二轮黑盒，待用户复测验证 `26/50` 的实际涨幅。

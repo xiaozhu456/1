@@ -1,0 +1,153 @@
+{
+  "mode": "verifier",
+  "split": "realworld",
+  "skill_path": null,
+  "skill_sha256": null,
+  "skill_lines": null,
+  "tp": 5,
+  "fn": 0,
+  "fp": 0,
+  "tn": 5,
+  "unresolved": 0,
+  "case_results": {
+    "RW1-vuln": "confirmed",
+    "RW1-safe": "negative",
+    "RW2-vuln": "confirmed",
+    "RW2-safe": "negative",
+    "RW3-vuln": "confirmed",
+    "RW3-safe": "negative",
+    "RW4-vuln": "confirmed",
+    "RW4-safe": "negative",
+    "RW5-vuln": "confirmed",
+    "RW5-safe": "negative"
+  },
+  "case_expectations": {
+    "RW1-vuln": "confirmed",
+    "RW1-safe": "negative",
+    "RW2-vuln": "confirmed",
+    "RW2-safe": "negative",
+    "RW3-vuln": "confirmed",
+    "RW3-safe": "negative",
+    "RW4-vuln": "confirmed",
+    "RW4-safe": "negative",
+    "RW5-vuln": "confirmed",
+    "RW5-safe": "negative"
+  },
+  "case_details": {
+    "RW1-vuln": {
+      "status": "confirmed",
+      "layer": "L2_browser",
+      "block_layer": "",
+      "reason": "unique canary executed in isolated browser context; control did not trigger",
+      "canary": "xss_can_02098c59",
+      "control_triggered": false,
+      "payload_triggered": true,
+      "csp_violations": [],
+      "elapsed_seconds": 1.0313
+    },
+    "RW1-safe": {
+      "status": "negative",
+      "layer": "L2_browser",
+      "block_layer": "html_escape",
+      "reason": "payload reflected only in escaped form (html.escape(quote=True))",
+      "canary": "xss_can_3b54af3d",
+      "control_triggered": false,
+      "payload_triggered": false,
+      "csp_violations": [],
+      "elapsed_seconds": 0.9127
+    },
+    "RW2-vuln": {
+      "status": "confirmed",
+      "layer": "L2_browser",
+      "block_layer": "",
+      "reason": "unique canary executed in isolated browser context; control did not trigger",
+      "canary": "xss_can_894363de",
+      "control_triggered": false,
+      "payload_triggered": true,
+      "csp_violations": [],
+      "elapsed_seconds": 0.4796
+    },
+    "RW2-safe": {
+      "status": "negative",
+      "layer": "L2_browser",
+      "block_layer": "no_exec",
+      "reason": "page rendered without any attributable execution event",
+      "canary": "xss_can_e6524bfd",
+      "control_triggered": false,
+      "payload_triggered": false,
+      "csp_violations": [],
+      "elapsed_seconds": 3.8006
+    },
+    "RW3-vuln": {
+      "status": "confirmed",
+      "layer": "L2_browser",
+      "block_layer": "",
+      "reason": "unique canary executed in isolated browser context; control did not trigger",
+      "canary": "xss_can_d74b9fe7",
+      "control_triggered": false,
+      "payload_triggered": true,
+      "csp_violations": [],
+      "elapsed_seconds": 0.5681
+    },
+    "RW3-safe": {
+      "status": "negative",
+      "layer": "L2_browser",
+      "block_layer": "html_escape",
+      "reason": "payload reflected only in escaped form (html.escape(quote=True))",
+      "canary": "xss_can_19354682",
+      "control_triggered": false,
+      "payload_triggered": false,
+      "csp_violations": [],
+      "elapsed_seconds": 1.5442
+    },
+    "RW4-vuln": {
+      "status": "confirmed",
+      "layer": "L2_browser",
+      "block_layer": "",
+      "reason": "unique canary executed in isolated browser context; control did not trigger",
+      "canary": "xss_can_d787c244",
+      "control_triggered": false,
+      "payload_triggered": true,
+      "csp_violations": [],
+      "elapsed_seconds": 0.5111
+    },
+    "RW4-safe": {
+      "status": "negative",
+      "layer": "L2_browser",
+      "block_layer": "html_escape",
+      "reason": "payload reflected only in escaped form (html.escape(quote=True))",
+      "canary": "xss_can_c3f9f1b4",
+      "control_triggered": false,
+      "payload_triggered": false,
+      "csp_violations": [],
+      "elapsed_seconds": 0.9345
+    },
+    "RW5-vuln": {
+      "status": "confirmed",
+      "layer": "L2_browser",
+      "block_layer": "",
+      "reason": "unique canary executed in isolated browser context; control did not trigger",
+      "canary": "xss_can_e3db350e",
+      "control_triggered": false,
+      "payload_triggered": true,
+      "csp_violations": [],
+      "elapsed_seconds": 0.5155
+    },
+    "RW5-safe": {
+      "status": "negative",
+      "layer": "L2_browser",
+      "block_layer": "csp",
+      "reason": "CSP blocked payload: script-src-elem: blocked inline @line 1",
+      "canary": "xss_can_466dcaff",
+      "control_triggered": false,
+      "payload_triggered": false,
+      "csp_violations": [
+        "script-src-elem: blocked inline @line 1"
+      ],
+      "elapsed_seconds": 1.5329
+    }
+  },
+  "total_tokens_incl_cache": 0,
+  "total_tokens": 0,
+  "elapsed_seconds": 12.3289
+}
