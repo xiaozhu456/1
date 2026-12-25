@@ -5,11 +5,13 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
 import urllib.error
 import urllib.request
+from unittest.mock import patch
 
 from benchmarks.local_lab import LocalLabServer
 from loop_pentest import (
@@ -196,6 +198,19 @@ class TestPiRuntimeAndProxy(unittest.TestCase):
         self.assertIn("timed out", report.coverage_notes)
         self.assertEqual(rt.run_records[0].returncode, -1)
 
+    @patch.dict(
+        os.environ,
+        {
+            "NO_PROXY": "",
+            "no_proxy": "",
+            "HTTP_PROXY": "",
+            "HTTPS_PROXY": "",
+            "http_proxy": "",
+            "https_proxy": "",
+            "ALL_PROXY": "",
+            "all_proxy": "",
+        },
+    )
     def test_guardrail_http_proxy_forwards_allowed_and_blocks_disallowed(self) -> None:
         with LocalLabServer() as lab:
             gateway = GuardrailGateway(

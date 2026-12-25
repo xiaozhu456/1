@@ -42,6 +42,14 @@
 - `rsi/xss/changelog.md` 追加 P1 自检记录；`baseline_v0.json` 仍为 `pending_measurement`，不冒充 live 模型基线，也未晋升任何 SKILL 候选。
 - 验证：`tests/test_xss_eval.py` 8 项通过（等分无改进拒绝、旧 TP 丢失拒绝、新增 FP 拒绝、召回提升/误报下降通过、token 15% 门槛、neutral refactor 显式开关、CLI 退出码、真实 verifier regression 精确指标）；`tests/test_xss_l2_verifier.py` 增补 H1-vuln/H1-safe 断言。
 
+## P1 总回归与基线测试隔离修复
+
+- 状态：已完成，随本功能提交。
+- 发现：`tests/test_pi_runtime.py::test_guardrail_http_proxy_forwards_allowed_and_blocks_disallowed` 在宿主 `NO_PROXY` 包含 `127.0.0.1,localhost` 时，标准库 `urllib` 即使显式传入 `ProxyHandler` 也会按环境绕过代理，导致测试请求直连、原断言失败；清空代理环境时同一代码通过。这是测试未隔离宿主环境，不是 Guardrail 回归。
+- 修复：仅在该测试加 `@patch.dict(os.environ, ...)`，临时清空 `NO_PROXY/no_proxy/HTTP(S)_PROXY/ALL_PROXY` 后恢复；生产代码不改。`test_pi_runtime.py` 6 项通过。
+- P1 总回归（清空宿主 HTTP 代理变量，保留 `NO_PROXY=127.0.0.1,localhost` 验证隔离）：**70 passed / 0 failed** —— P0 15、loop_pentest 6、M1-M4 5、T3/OmO 4、Pi runtime 6、XSS L1 8、engine guardrails 10、XSS L2 8（真实 Chromium 73.39s）、XSS eval 8（真实 verifier regression 36.16s）。
+- 收尾核验：`git status --short` 为空；Temp 下 `hs_profile_probe3_<digits>` 残留为 0；`rsi/xss/baseline_v0.json` 仍为待测占位，未声称 live 模型能力或 RSI 收益。
+
 ## 后续功能
 
 - P2：纯净黑盒 live 基线、首轮 XSS RSI、L0 探针导入与第二个插件。
