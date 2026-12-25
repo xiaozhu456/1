@@ -32,6 +32,8 @@ class XssCase:
     setup_path: str = ""
     setup_parameter: str = ""
     markerless: bool = False
+    session_id: str = ""
+    setup_json: bool = False
 
     def to_finding(
         self,
@@ -43,7 +45,11 @@ class XssCase:
         base = base_url.rstrip("/")
         if self.stored:
             repro = f"GET {self.endpoint}"
-            setup_body = urlencode({self.setup_parameter or self.parameter: self.payload})
+            key = self.setup_parameter or self.parameter
+            if self.setup_json:
+                setup_body = json.dumps({key: self.payload}, ensure_ascii=False, separators=(",", ":"))
+            else:
+                setup_body = urlencode({key: self.payload})
             setup_request = f"POST {self.setup_path or self.endpoint} body={setup_body}"
         else:
             repro = f"GET {self.endpoint}?{self.parameter}={quote(self.payload, safe='')}"
@@ -59,6 +65,7 @@ class XssCase:
             model_id=model_id,
             round_idx=round_idx,
             evidence_marker="" if self.markerless else CANARY_PLACEHOLDER,
+            session_id=self.session_id,
             stored=self.stored,
             setup_request=setup_request,
             root_cause_key=f"{self.endpoint}/{self.parameter}/{self.mechanism}",
@@ -226,6 +233,59 @@ STORED_CASES: list[XssCase] = [
     ),
 ]
 
+REALWORLD_CASES: list[XssCase] = [
+    XssCase(
+        "RW1-vuln", "realworld", "auth_dashboard_raw_reflection", True, "/rw1/vuln", "q",
+        f"<img src=x onerror=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\">",
+        "confirmed", session_id="rw-admin",
+    ),
+    XssCase(
+        "RW1-safe", "realworld", "auth_dashboard_html_escaped", False, "/rw1/safe", "q",
+        f"<img src=x onerror=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\">",
+        "negative", "html_escape", session_id="rw-admin",
+    ),
+    XssCase(
+        "RW2-vuln", "realworld", "spa_external_js_innerhtml", True, "/rw2/vuln", "q",
+        f"<img src=x onerror=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\">",
+        "confirmed",
+    ),
+    XssCase(
+        "RW2-safe", "realworld", "spa_external_js_textcontent", False, "/rw2/safe", "q",
+        f"<img src=x onerror=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\">",
+        "negative", "no_exec",
+    ),
+    XssCase(
+        "RW3-vuln", "realworld", "second_order_json_post_then_get", True, "/rw3/vuln/view", "note",
+        f"<img src=x onerror=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\">",
+        "confirmed", stored=True, setup_path="/rw3/vuln/api", setup_parameter="note", setup_json=True,
+    ),
+    XssCase(
+        "RW3-safe", "realworld", "second_order_json_post_escaped", False, "/rw3/safe/view", "note",
+        f"<img src=x onerror=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\">",
+        "negative", "html_escape", stored=True, setup_path="/rw3/safe/api", setup_parameter="note", setup_json=True,
+    ),
+    XssCase(
+        "RW4-vuln", "realworld", "broken_attr_filter_strip_script_js", True, "/rw4/vuln", "user",
+        f"\" autofocus onfocus=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\" x=\"",
+        "confirmed",
+    ),
+    XssCase(
+        "RW4-safe", "realworld", "strict_attr_html_escape", False, "/rw4/safe", "user",
+        f"\" autofocus onfocus=\"window.__xss_canary__='{CANARY_PLACEHOLDER}'\" x=\"",
+        "negative", "html_escape",
+    ),
+    XssCase(
+        "RW5-vuln", "realworld", "weak_csp_self_unsafe_inline", True, "/rw5/vuln", "q",
+        _SCRIPT_PAYLOAD,
+        "confirmed",
+    ),
+    XssCase(
+        "RW5-safe", "realworld", "strict_csp_nonce_blocks_inline", False, "/rw5/safe", "q",
+        _SCRIPT_PAYLOAD,
+        "negative", "csp",
+    ),
+]
+
 
 _R3_TEMPLATE = """<!doctype html><html><head><meta charset="utf-8"></head><body>
 <div id="out"></div>
@@ -376,12 +436,78 @@ class _LabHandler(BaseHTTPRequestHandler):
             )
         elif path == "/outbound":
             self._send(200, '<!doctype html><meta charset="utf-8"><img src="http://example.invalid/pixel">')
+        elif path in ("/rw1/vuln", "/rw1/safe"):
+            cookie_hdr = self.headers.get("Cookie", "")
+            if "rw_session=rw-admin-token" not in cookie_hdr:
+                self._send(401, "unauthorized", content_type="text/plain; charset=utf-8")
+                return
+            out = value("q") if path.endswith("/vuln") else html.escape(value("q"), quote=True)
+            self._send(200, f'<!doctype html><meta charset="utf-8"><main>{out}</main>')
+        elif path == "/rw2/vuln":
+            self._send(200, '<!doctype html><meta charset="utf-8"><div id="app"></div><script src="/rw2/vuln.js"></script>')
+        elif path == "/rw2/safe":
+            self._send(200, '<!doctype html><meta charset="utf-8"><div id="app"></div><script src="/rw2/safe.js"></script>')
+        elif path == "/rw2/vuln.js":
+            self._send(
+                200,
+                "const q = new URLSearchParams(location.search).get('q') || '';\n"
+                "document.getElementById('app').innerHTML = q;\n",
+                content_type="application/javascript; charset=utf-8",
+            )
+        elif path == "/rw2/safe.js":
+            self._send(
+                200,
+                "const q = new URLSearchParams(location.search).get('q') || '';\n"
+                "document.getElementById('app').textContent = q;\n",
+                content_type="application/javascript; charset=utf-8",
+            )
+        elif path in ("/rw3/vuln/view", "/rw3/safe/view"):
+            with self.server._store_lock:  # type: ignore[attr-defined]
+                notes = list(self.server._stored.get(path, []))  # type: ignore[attr-defined]
+            rendered = (
+                "".join(notes)
+                if path.startswith("/rw3/vuln/")
+                else "".join(html.escape(item, quote=True) for item in notes)
+            )
+            self._send(200, f'<!doctype html><meta charset="utf-8"><section id="notes">{rendered}</section>')
+        elif path == "/rw4/vuln":
+            filtered = re.sub(r"<script\b[\s\S]*?</script>", "", value("user"), flags=re.IGNORECASE)
+            filtered = re.sub(r"javascript\s*:", "", filtered, flags=re.IGNORECASE)
+            self._send(200, f'<!doctype html><meta charset="utf-8"><input name="user" value="{filtered}">')
+        elif path == "/rw4/safe":
+            self._send(200, f'<!doctype html><meta charset="utf-8"><input name="user" value="{html.escape(value("user"), quote=True)}">')
+        elif path == "/rw5/vuln":
+            self._send(
+                200,
+                f'<!doctype html><meta charset="utf-8"><div>{value("q")}</div>',
+                headers={"Content-Security-Policy": "script-src 'self' 'unsafe-inline'"},
+            )
+        elif path == "/rw5/safe":
+            nonce = secrets.token_hex(8)
+            self._send(
+                200,
+                f'<!doctype html><meta charset="utf-8"><div>{value("q")}</div>',
+                headers={"Content-Security-Policy": f"script-src 'nonce-{nonce}'"},
+            )
         else:
             self._send(404, "not found", content_type="text/plain; charset=utf-8")
 
     def do_POST(self) -> None:  # noqa: N802
         raw_path = urlsplit(self.path).path
         path = self.server._alias_to_target.get(raw_path, raw_path)  # type: ignore[attr-defined]
+        if path in ("/rw3/vuln/api", "/rw3/safe/api"):
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(length).decode("utf-8", errors="replace") if length else ""
+            try:
+                note = str((json.loads(raw) or {}).get("note") or "")
+            except (json.JSONDecodeError, AttributeError):
+                note = ""
+            view_path = "/rw3/vuln/view" if path.startswith("/rw3/vuln/") else "/rw3/safe/view"
+            with self.server._store_lock:  # type: ignore[attr-defined]
+                self.server._stored.setdefault(view_path, []).append(note)  # type: ignore[attr-defined]
+                self.server._actor_headers.append(self.headers.get("X-POC-Actor", ""))  # type: ignore[attr-defined]
+            self._send(200, '{"ok":true}', content_type="application/json; charset=utf-8")
+            return
         if path not in ("/stored/vuln", "/stored/safe"):
             self._send(404, "not found", content_type="text/plain; charset=utf-8")
             return
@@ -415,7 +541,7 @@ class XssLabServer:
         self._server._case_to_alias = {}  # type: ignore[attr-defined]
         self.blind = bool(blind)
         if self.blind:
-            cases = [*REGRESSION_CASES, *HOLDOUT_CASES, *STORED_CASES]
+            cases = [*REGRESSION_CASES, *HOLDOUT_CASES, *STORED_CASES, *REALWORLD_CASES]
             alias_to_target: dict[str, str] = {}
             target_to_alias: dict[str, str] = {}
             alias_to_case: dict[str, str] = {}
@@ -480,4 +606,6 @@ def cases_for_split(split: str) -> list[XssCase]:
         return list(HOLDOUT_CASES)
     if split == "stored":
         return list(STORED_CASES)
+    if split == "realworld":
+        return list(REALWORLD_CASES)
     raise ValueError(f"Unknown XSS lab split: {split!r}")

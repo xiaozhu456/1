@@ -53,10 +53,11 @@
 
 ## [STAGE-004] 验证器 `safe` 用例早停提速（砍掉 76% 无效轮询）
 
-- 状态：pending
+- 状态：promoted（2026-12-25）
 - 来源：Stage A 实测性能剖析（`verifier_regression_v5.json`，2026-12-25）
 - 归因类别：验证器性能
-- 机制假设：`safe` 用例耗时 ~10s/题，根因是即使主载荷已确认完整 HTML 转义（`html.escape(quote=True)`）仍执行 `fallback` 与长轮询；对已确认转义且无未转义语法字符的响应跳过 `fallback` 并收敛轮询窗口，预计可将 26 题耗时从 `170s` 降至 `< 50s`（同时保持 `13/13 TP, 0 FP`）。
-- 拟改小节：`loop_pentest/verifiers/xss_verifier.py`（`_verify_l2` / `_poll_browser`）
+- 机制假设：`safe` 用例耗时 ~10s/题，根因是即使主载荷已确认完整 HTML 转义（`html.escape(quote=True)`）仍执行 `fallback` 与长轮询；对已确认转义且无未转义语法字符的响应跳过 `fallback` 并收敛轮询窗口。
+- 拟改小节：`loop_pentest/verifiers/xss_verifier.py`（`_is_proven_escaped` / `_verify_l2` / `_run_browser_case`）
 - 需补回归用例：否
+- 失败/备注：实测 `verifier_regression_v6.json` `180.09s` → **`33.18s`（5.43× 加速）**、`verifier_holdout_v6.json` `22.28s` → **`4.89s`（4.55× 加速）**，精度保持 `13/13 TP, 0 FP` 与 `2/2 TP, 0 FP`。
 

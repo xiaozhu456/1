@@ -97,3 +97,22 @@
   - `rsi/xss/verifier_regression_v5.json`：`tp=13 fn=0 fp=0 tn=13 unresolved=0`（`170.86s`，较 v4 `180.09s` 缩短 `9.2s`）。
   - `rsi/xss/verifier_holdout_v5.json`：`tp=2 fn=0 fp=0 tn=2 unresolved=0`（`21.38s`）。
 - **实测性能新发现（打破假设）**：共享 Chromium 只省掉了 `~0.4s/题` 的启动开销；**76% 的耗时（`130s / 170s`）实际浪费在 13 个 `safe` 用例上**（每个 `safe` 约 `10.0s`，而 `vuln` 仅 `~2.7s`），根因是未触发时固定跑满 `control` + `payload` + 2 条 `fallback` 的轮询窗口（`800ms + 1500ms`），即使响应里已确认 `html.escape(quote=True)`。下一轮提速应优先砍掉“已确认转义仍跑 fallback”和缩短无触发轮询，目标将 26 题压到 `< 50s`。
+
+## STAGE-004 + Stage B（验真 5.4× 加速 + 多参数/外链JS切片 + SessionVault 浏览器鉴权 + realworld 靶场）
+
+- 日期：2026-12-25。
+- **STAGE-004（纯验证器早停提速，冻结靶场）**：
+  - 新增 `_is_proven_escaped()`：当主载荷无原始回显且已确认 `html.escape` / `json-string` / `unicode-angle` 转义时跳过冗余 `fallback` 与二次轮询；对照组轮询收敛至 `200ms`（跳过 `_activate_payload`）。
+  - `rsi/xss/verifier_regression_v6.json`：`tp=13 fn=0 fp=0 tn=13 unresolved=0`，总耗时 `180.09s` → **`33.18s`（5.43× 加速，`-81.6%`）**（`R1-safe` 由 `10.34s` → `1.04s`）。
+  - `rsi/xss/verifier_holdout_v6.json`：`tp=2 fn=0 fp=0 tn=2 unresolved=0`，总耗时 `22.28s` → **`4.89s`（4.55× 加速，`-78.0%`）**。
+- **Stage B（面向真实 Web/SPA 升级）**：
+  - `loop_pentest/xss_probe.py`：
+    - 多参数并发探活（单次 GET 最多 6 个参数，使用前缀无关 `_p0_ / _p1_` 令牌——修复初版子串碰撞 bug）；
+    - 同源外链 `<script src="...">` 静态扫描（跳过常见 vendor，上限 4 个脚本，提取 `source -> sink`）；
+    - `route_template_for` 路由模板归一（仅折叠纯数字 ID / UUID，不误折叠盲测十六进制别名）；
+    - `priority` 早剪枝分级（`high` / `medium` / `low`）。
+  - `loop_pentest/verifiers/xss_verifier.py`：新增 `_browser_headers_for`，经 `SessionVault` 解析真实会话 Cookie/Header 注入 Playwright `BrowserContext`（修复直漏内部头 `X-Pentest-Session` 与后台鉴权失效 bug）。
+  - `benchmarks/xss_lab.py` & `benchmarks/xss_eval.py`：新增 `realworld` 配对靶场（5 对 / 10 例：Cookie 鉴权后台、SPA 外链 JS、二阶 JSON POST→GET、弱属性过滤、强弱 CSP）并挂载 `SessionVault`。
+- 验证结果：
+  - `rsi/xss/verifier_realworld_v0.json`：`tp=5 fn=0 fp=0 tn=5 unresolved=0`（**`13.25s`**）。
+  - 全量 XSS pytest（含真实 Chromium L2 与 `test_xss_eval`）：**57 passed, 37 subtests passed (108.36s)**。

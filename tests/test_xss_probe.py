@@ -343,6 +343,75 @@ class TestXssDifferentialProbe(unittest.TestCase):
             _looks_truncated("<div>&lt;svg onload=alert(&#x27;xss_can_12345678&#x27;)&gt;</div>", full)
         )
 
+    def test_stage_b_multi_param_external_js_template_and_priority(self) -> None:
+        from loop_pentest.models import TrafficSample
+        from loop_pentest.xss_probe import probe_sample_for_xss, route_template_for
+        from loop_pentest.guardrail import ObservedExchange
+
+        self.assertEqual(route_template_for("http://127.0.0.1/items/42/comments"), "/items/{id}/comments")
+        self.assertEqual(
+            route_template_for("http://127.0.0.1/u/550e8400-e29b-41d4-a716-446655440000"),
+            "/u/{uuid}",
+        )
+        # Opaque short hex blind aliases must NOT be collapsed.
+        self.assertEqual(route_template_for("http://127.0.0.1/x/a1b2c3d4"), "/x/a1b2c3d4")
+
+        seen_urls: list[str] = []
+
+        class SpaRequester:
+            def send(self, method: str, url: str, body: str = "", headers: dict[str, str] | None = None):
+                ex = self.send_detailed(method, url, body, headers=headers)
+                return ex.status, ex.response_body
+
+            def send_detailed(self, method: str, url: str, body: str = "", headers: dict[str, str] | None = None):
+                seen_urls.append(url)
+                if url.endswith("/static/app.js"):
+                    return ObservedExchange(
+                        method="GET",
+                        url=url,
+                        request_body="",
+                        status=200,
+                        response_body="const q = new URLSearchParams(location.search).get('q'); el.innerHTML = q;",
+                        response_headers={"content-type": "application/javascript"},
+                    )
+                from urllib.parse import parse_qs, urlsplit
+                qs = parse_qs(urlsplit(url).query)
+                second = qs.get("p2", [""])[0]
+                return ObservedExchange(
+                    method="GET",
+                    url=url,
+                    request_body="",
+                    status=200,
+                    response_body=(
+                        f'<html><div id="app">{second}</div>'
+                        '<script src="/static/app.js"></script>'
+                        '<script src="https://cdn.example.com/tracker.js"></script></html>'
+                    ),
+                    response_headers={"content-type": "text/html; charset=utf-8"},
+                )
+
+        obs = probe_sample_for_xss(
+            TrafficSample("s1", "GET", "http://127.0.0.1:8080/items/123?p1=a&p2=b"),
+            SpaRequester(),
+        )
+        assert obs is not None
+        self.assertEqual(obs.route_template, "/items/{id}")
+        self.assertEqual(obs.priority, "high")
+        self.assertEqual(obs.parameter, "p2")
+        self.assertTrue(obs.reflected)
+        self.assertEqual(len(obs.param_results), 2)
+        self.assertFalse(obs.param_results[0].reflected)
+        self.assertTrue(obs.param_results[1].reflected)
+        self.assertEqual(len(obs.external_js), 1)
+        self.assertIn("URLSearchParams", obs.external_js[0].sources)
+        self.assertIn("innerHTML", obs.external_js[0].sinks)
+        # Cross-origin tracker script must NOT be fetched.
+        self.assertFalse(any("cdn.example.com" in u for u in seen_urls))
+        rendered = obs.format_for_prompt()
+        self.assertIn("Template: /items/{id}", rendered)
+        self.assertIn("Priority: high", rendered)
+        self.assertIn("External JS (/static/app.js)", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ from loop_pentest.cli import parse_model_schedule
 from loop_pentest.engine import ModelScheduleItem
 from loop_pentest.models import TrafficSample
 from loop_pentest.t3_bridge import PentestJobConfig
+from loop_pentest.traffic import SessionVault
 from loop_pentest.verifiers.registry import resolve_skill_paths
 from loop_pentest.verifiers.xss_verifier import XssVerifier
 
@@ -40,9 +41,13 @@ def run_verifier_eval(split: str = "regression", *, timeout_ms: int = 8000) -> d
     tp = fn = fp = tn = unresolved = 0
 
     with XssLabServer() as lab:
+        vault = SessionVault()
+        if split == "realworld":
+            vault.register("rw-admin", cookies={"rw_session": "rw-admin-token"})
         gateway = GuardrailGateway(
             ScopePolicy(allowed_hosts=("127.0.0.1",), max_qps=1000),
             UrllibTransport(timeout_seconds=5.0),
+            session_vault=vault,
         )
         with XssVerifier(timeout_ms=timeout_ms) as verifier:
             for case in cases:
@@ -221,7 +226,7 @@ def run_live_eval(
                         sample_id=f"case-{index:02d}",
                         method="GET",
                         url=url,
-                        role="anonymous",
+                        role=case.session_id or "anonymous",
                     )
                 )
 
@@ -229,11 +234,16 @@ def run_live_eval(
             if runtime is None and runtime_factory is not None:
                 runtime = runtime_factory(lab)
 
+            vault = SessionVault()
+            if split == "realworld":
+                vault.register("rw-admin", cookies={"rw_session": "rw-admin-token"})
+
             config = PentestJobConfig(
                 issue_dir=resolved_job_dir,
                 samples=samples,
                 schedule=effective_schedule,
                 allowed_hosts=("127.0.0.1",),
+                session_vault=vault if vault.session_ids else None,
                 profile=profile,
                 skill_paths=(str(staged_skill),),
                 run_mode=run_mode,
@@ -379,7 +389,7 @@ def run_live_eval(
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="XSS paired lab evaluation and RSI gate")
     parser.add_argument("--mode", choices=("verifier", "live"), default="verifier")
-    parser.add_argument("--split", choices=("regression", "holdout", "stored"), default="regression")
+    parser.add_argument("--split", choices=("regression", "holdout", "stored", "realworld"), default="regression")
     parser.add_argument("--compare", nargs=2, metavar=("OLD", "NEW"), help="Compare two eval JSON files")
     parser.add_argument("--allow-neutral-refactor", action="store_true")
     parser.add_argument("--skill", help="Candidate SKILL.md for live mode")
