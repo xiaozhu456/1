@@ -596,3 +596,9 @@ description: "<漏洞类型>专项工作流：先读 ../hunt-core/core.md 的通
 - [x] **P1.3 引擎硬护栏与账单**：`BudgetPolicy` / `BudgetTracker` 落地；70% checkpoint 与 100% budget_exhausted 实测；单入口轮次/时长/无进展切换、每轮强降级与证据文件唯一性校验生效；引擎按注册表调用 XssVerifier 并写独立脱敏证据；`summary.json` 新增 findings/verifier/cost/safety 完整账单，1000+120+800=1920 tokens 实测，Temp profile 前后快照实测零泄漏。
 - [x] **P1.4 配对基准与门禁**：`benchmarks/xss_eval.py` 接入 4 对 regression + 2 对 holdout + stored 夹具；`--mode verifier --split regression` 实测 `tp=4 fn=0 fp=0 tn=4 unresolved=0`（36.0s，0 LLM token）；holdout `tp=2 fn=0 fp=0 tn=2`，H2-safe=`negative(csp)`、H1-safe=`negative(sanitizer)`；`--compare` 拦截旧 TP 丢失/新增 FP/无改进，支持召回、误报、≥15% token 与显式 neutral refactor 四类改进。实测见 `rsi/xss/verifier_regression_v1.json`；`baseline_v0.json` 仍待 P2 live 测量。
 - **P1 结论**：确定性验证器、引擎硬护栏、完整账单与配对门禁均已分别提交并实测；总回归 **70 passed / 0 failed**，Git 工作区干净，Temp 泄漏目录残留 0。`--mode live` 留待 P2，不把 verifier 自检当作模型能力或 RSI 收益。
+
+### P2 实施进展
+
+> 证据与测试明细见 [`p2_implementation_log.md`](./p2_implementation_log.md)。
+
+- [x] **P2.1 盲测别名与 `--mode live` 入口**：`XssLabServer(blind=True)` 为全部内部端点生成 `/x/<8hex>` 不透明别名并支持 GET/POST 双向映射；`benchmarks/xss_eval.py` 实现 `run_live_eval()`（隔离 `job_dir` 复制技能以通过 `pure-blackbox` 路径校验 → 真实 `run_pentest_job` + 引擎内 `XssVerifier` → 按别名反查 case 计分），新增 `--profile/--models/--run-mode/--max-budget-tokens/--max-rounds-per-sample/--max-seconds-per-sample/--dry-run`，输出完整 `worker_stats/case_details/job_summary`；`tests/test_xss_live_eval.py` 6 项通过。真实 live 模型基线仍未执行，`rsi/xss/baseline_v0.json` 保持 `pending_measurement`，不伪造模型分数。

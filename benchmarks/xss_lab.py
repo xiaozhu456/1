@@ -177,7 +177,8 @@ class _LabHandler(BaseHTTPRequestHandler):
         with self.server._store_lock:  # type: ignore[attr-defined]
             self.server._actor_headers.append(self.headers.get("X-POC-Actor", ""))  # type: ignore[attr-defined]
         parsed = urlsplit(self.path)
-        path = parsed.path
+        raw_path = parsed.path
+        path = self.server._alias_to_target.get(raw_path, raw_path)  # type: ignore[attr-defined]
         params = parse_qs(parsed.query, keep_blank_values=True)
 
         def value(name: str) -> str:
@@ -244,7 +245,8 @@ class _LabHandler(BaseHTTPRequestHandler):
             self._send(404, "not found", content_type="text/plain; charset=utf-8")
 
     def do_POST(self) -> None:  # noqa: N802
-        path = urlsplit(self.path).path
+        raw_path = urlsplit(self.path).path
+        path = self.server._alias_to_target.get(raw_path, raw_path)  # type: ignore[attr-defined]
         if path not in ("/stored/vuln", "/stored/safe"):
             self._send(404, "not found", content_type="text/plain; charset=utf-8")
             return
@@ -267,13 +269,45 @@ class _LabHandler(BaseHTTPRequestHandler):
 class XssLabServer:
     """Context manager exposing an isolated localhost lab."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 0) -> None:
+    def __init__(self, host: str = "127.0.0.1", port: int = 0, *, blind: bool = False) -> None:
         self._server = ThreadingHTTPServer((host, port), _LabHandler)
         self._server._store_lock = threading.Lock()  # type: ignore[attr-defined]
         self._server._stored = {"/stored/vuln": [], "/stored/safe": []}  # type: ignore[attr-defined]
         self._server._actor_headers = []  # type: ignore[attr-defined]
+        self._server._alias_to_target = {}  # type: ignore[attr-defined]
+        self._server._target_to_alias = {}  # type: ignore[attr-defined]
+        self.blind = bool(blind)
+        if self.blind:
+            endpoints = sorted(
+                {
+                    case.endpoint
+                    for case in (*REGRESSION_CASES, *HOLDOUT_CASES, *STORED_CASES)
+                }
+            )
+            alias_to_target: dict[str, str] = {}
+            target_to_alias: dict[str, str] = {}
+            for index, endpoint in enumerate(endpoints, start=1):
+                alias = f"/x/{secrets.token_hex(4)}"
+                while alias in alias_to_target:
+                    alias = f"/x/{secrets.token_hex(4)}"
+                alias_to_target[alias] = endpoint
+                target_to_alias[endpoint] = alias
+            self._server._alias_to_target = alias_to_target  # type: ignore[attr-defined]
+            self._server._target_to_alias = target_to_alias  # type: ignore[attr-defined]
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self.base_url = f"http://{host}:{self._server.server_port}"
+
+    def alias_for(self, endpoint: str) -> str:
+        """Return the opaque public path for an internal endpoint when blind mode is enabled."""
+        return self._server._target_to_alias.get(endpoint, endpoint)  # type: ignore[attr-defined]
+
+    def resolve_alias(self, path: str) -> str:
+        """Translate an opaque public path back to its internal lab endpoint."""
+        return self._server._alias_to_target.get(path, path)  # type: ignore[attr-defined]
+
+    def alias_map(self) -> dict[str, str]:
+        """Return a copy of `{public_path: internal_path}` for blind runs."""
+        return dict(self._server._alias_to_target)  # type: ignore[attr-defined]
 
     def __enter__(self) -> XssLabServer:
         self._thread.start()
