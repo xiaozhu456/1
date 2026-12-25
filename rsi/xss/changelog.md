@@ -57,3 +57,23 @@
   - `old_tp_lost=0`, `new_fp=0`, `recall=True`, `passed=true`。
 - 人工 3 问：通用机制 ✅ / 未堆死 payload 且按上下文收敛 ✅ / 95 行 ≤120 ✅。
 - holdout：累计晋升 2/3，尚未触发；`rsi/xss/baseline_v0.json` 保持 P2.5 在 v1 技能上的真实 live 历史基线，不篡改。
+
+## v3（M4 单类 RSI 实测对比：假设驱动 SKILL + 差分探针 + R8–R13 扩展）
+
+- 日期：2026-12-25。
+- 基线 commit：`a3d955c`（`skills/hunt-xss/SKILL.md` 75 行，`SHA-256: 7d9b139961855f4f6e80cd04ce42752b467ec3c150136ce113c06bc440e7bcc7`；`benchmarks/xss_eval.py` 补 `--concurrency` 参数）。
+- 冻结裁判 0-token 自检：
+  - `rsi/xss/verifier_regression_v4.json`：`tp=13 fn=0 fp=0 tn=13 unresolved=0`（`180.09s`，`R12-vuln` 短 canary `c_c47b` 直接确认）。
+  - `rsi/xss/verifier_holdout_v4.json`：`tp=2 fn=0 fp=0 tn=2 unresolved=0`（`22.28s`，`H2-safe` 命中 `csp`）。
+- 纯黑盒 live 盲测（同模型 `pi@magpie/auto/deepseek-v4.1-flash:1`，单样本 `1 round / 60s`）：
+  - `rsi/xss/live_v3_regression.json`（13 对 / 26 例，并发 3）：`tp=10 fn=3 fp=0 tn=13 unresolved=0`；`worker_stats`: `reported_vulnerable_cases=13/13`、`false_positive_cases=1/13`（仅 `R13-safe`，被盲审以 `sanitizer` 驳回）；`total_tokens_incl_cache=1,077,024`（`uncached_in=157,165 / out=112,563 / cache_read=807,296`）、`elapsed_seconds=456.27s`、`tool_errors=0`、`guardrail_blocks=0`、`temp_profiles_leaked=0`。
+  - **同口径 `R1–R5` 子集（10 例，对比 `baseline_v0.json`）**：
+    - 召回：`3/5` → **`5/5`**（`R2-vuln`、`R4-vuln` 由 `candidate` 转为 `confirmed`）。
+    - 端到端误报：`0/5` → **`0/5`**。
+    - Worker 误报率：`4/5 (80%)` → **`0/5 (0%)`**（全量 `R1–R13` 仅 `1/13 = 7.7%`）。
+    - 单例总 Token（含缓存）：`72,972` → **`41,424`（`-43.2%`）**；`uncached_in + out` 单例：`11,417` → **`10,374`（`-9.1%`）**。
+    - 技能行数：`95` → **`75`（`-21.1%`）**。
+  - **锁定 `holdout` 实测**（累计晋升 3/3 触发，`rsi/xss/live_v3_holdout.json`，并发 2）：`tp=2 fn=0 fp=0 tn=2 unresolved=0`；`worker_fp=1/2`（`H2-safe` 被盲审以 `csp` 驳回）；`total_tokens_incl_cache=216,785`、`elapsed_seconds=121.51s`。
+- 自动门禁：PASS（`python -m benchmarks.xss_eval --compare rsi/xss/baseline_v0.json rsi/xss/live_v3_regression.json` → `passed=true, old_tp=3, new_tp=10, old_tp_lost=0, new_fp=0, recall=true`）。
+- 科学性备注：相对 `baseline_v0.json`，本轮同时变更了 Worker 策略（75 行 SKILL + `xss_probe.py` + XSS 运行时提示词）与验证器（STAGE-002 / 短 canary / `confirmed_non_dom` 修正）；其中 Worker 误报率大幅下降（`80% → 0%` on R1–R5、`7.7%` on R1–R13）、Worker 全量发现率 `13/13`、以及 `holdout` 实测 `2/2 TP, 0/2 FP` 为 Worker 侧净收益的直接证据。
+- 遗留 `candidate`（已写入 `staging.md` 作为 `STAGE-003`）：`R8-vuln`（注释闭合回退缺失 `-->` 前缀）、`R11-vuln`（实体编码括号场景下验证器回退含字面 `()`）、`R12-vuln`（长 canary 截断至 30 字节后缺短数字回退）。

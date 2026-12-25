@@ -154,6 +154,7 @@ def run_live_eval(
     max_budget_tokens: int = 0,
     max_rounds_per_sample: int = 0,
     max_seconds_per_sample: float = 0.0,
+    concurrency: int = 1,
     job_dir: str | Path | None = None,
     transport: Any | None = None,
     dry_run: bool = False,
@@ -239,6 +240,7 @@ def run_live_eval(
                 max_budget_tokens=max_budget_tokens,
                 max_rounds_per_sample=max_rounds_per_sample,
                 max_seconds_per_sample=max_seconds_per_sample,
+                concurrency=max(1, int(concurrency)),
                 max_qps=1000,
                 max_retries=0,
             )
@@ -392,6 +394,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-budget-tokens", type=int, default=0)
     parser.add_argument("--max-rounds-per-sample", type=int, default=0)
     parser.add_argument("--max-seconds-per-sample", type=float, default=0.0)
+    parser.add_argument("--concurrency", type=int, default=1, help="Parallel worker count for live mode")
     parser.add_argument("--dry-run", action="store_true", help="Print planned live eval without calling a model")
     parser.add_argument("--out", help="Write evaluation JSON to this path")
     parser.add_argument("--timeout-ms", type=int, default=8000)
@@ -422,6 +425,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_budget_tokens=args.max_budget_tokens,
                 max_rounds_per_sample=args.max_rounds_per_sample,
                 max_seconds_per_sample=args.max_seconds_per_sample,
+                concurrency=args.concurrency,
                 dry_run=args.dry_run,
             )
         except (FileNotFoundError, ValueError) as exc:

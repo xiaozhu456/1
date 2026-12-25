@@ -38,3 +38,16 @@
 - 需补回归用例：是（`R6-vuln/R6-safe` 属性、`R7-vuln/R7-safe` javascript 链接，均为 markerless）。
 - 失败/备注：修复前 `rsi/xss/stage002_pre_fix.json` 实测 `tp=5 fn=2 fp=0 tn=7`（R6-vuln / R7-vuln 为 candidate）；修复后 `rsi/xss/verifier_regression_v3.json` 实测 `tp=7 fn=0 fp=0 tn=7 unresolved=0`（约 98.9s）；`--compare` 自动门禁通过（`old_tp_lost=0`, `new_fp=0`, `recall=True`）。
 
+## [STAGE-003] 验证器回退与短 canary 覆盖注释闭合 / 实体括号 / 长度截断
+
+- 状态：pending
+- 来源：M4 live 盲测（`rsi/xss/live_v3_regression.json`，2026-12-25）
+- 归因类别：验证器（Worker 已 13/13 全数报告，仅 3 题卡在 `candidate`）
+- 机制假设：
+  1. **注释逃逸（R8-vuln）**：当原载荷以 `-->` 开头时，回退载荷必须保留 `-->` 前缀，否则仍被困在 HTML 注释内；
+  2. **实体编码括号（R11-vuln）**：当括号被剥离而原载荷含 `&#40;`/`&#41;` 时，回退载荷需避免引入会被过滤的字面 `()`；
+  3. **长度截断（R12-vuln）**：当回显明显被截断（如仅保留前 30 字节）且常规 canary 超长时，需要无引号纯数字短 canary 回退（避免 `c_xxxx` 在无引号 `alert(...)` 下触发 `ReferenceError`）。
+- 拟改小节：`loop_pentest/verifiers/xss_verifier.py`（`_select_canary`、`_fallback_payloads`）
+- 需补回归用例：否（`R8`、`R11`、`R12` 已在 `benchmarks/xss_lab.py`）
+- 失败/备注：在 `live_v3_regression.json` 中 3 题均已被 Worker 正确识别为漏洞，待单独冻结其他模块后做一轮纯 `verifier` 消融验证。
+

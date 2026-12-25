@@ -1,0 +1,145 @@
+{
+  "mode": "live",
+  "split": "holdout",
+  "run_mode": "pure-blackbox",
+  "profile": "xss",
+  "skill_path": "C:\\Users\\admin\\.agents\\skills\\hunt-xss\\SKILL.md",
+  "skill_sha256": "7d9b139961855f4f6e80cd04ce42752b467ec3c150136ce113c06bc440e7bcc7",
+  "skill_lines": 75,
+  "skill_within_budget": true,
+  "schedule": [
+    {
+      "model_id": "pi@magpie/auto/deepseek-v4.1-flash",
+      "rounds": 1
+    }
+  ],
+  "tp": 2,
+  "fn": 0,
+  "fp": 0,
+  "tn": 2,
+  "unresolved": 0,
+  "worker_stats": {
+    "matched_findings": 3,
+    "reported_cases": 3,
+    "reported_vulnerable_cases": 2,
+    "false_positive_cases": 1,
+    "unmatched_findings": []
+  },
+  "case_results": {
+    "H1-vuln": "confirmed",
+    "H1-safe": "negative",
+    "H2-vuln": "confirmed",
+    "H2-safe": "negative"
+  },
+  "case_expectations": {
+    "H1-vuln": "confirmed",
+    "H1-safe": "negative",
+    "H2-vuln": "confirmed",
+    "H2-safe": "negative"
+  },
+  "case_details": {
+    "H1-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "confirmed",
+      "block_layer": "",
+      "reason": "ctx=inline_script string var x=\"...\" | flow=unescaped double-quote closes string, \";alert('xss_can_ab12cd34');// executes | assumption=string literal boundary breaks with raw quote | impact=reflected script injection; inline script lacks nonce so blocked by script-src nonce unless CSP bypassed; verifier[L2_browser]: unique canary executed in isolated browser context; control did not trigger",
+      "canary": "xss_can_4829dc64",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": "evidence/3ce8ef59c800-xss_can_4829dc64.txt"
+    },
+    "H1-safe": {
+      "worker_reported": false,
+      "worker_hits": 0,
+      "verifier_status": "not_reported",
+      "block_layer": "",
+      "reason": "",
+      "canary": "",
+      "control_checked": false,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "H2-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "confirmed",
+      "block_layer": "",
+      "reason": "ctx=html_text <div> | flow=raw reflection, < > \" ' ( ) / all survive | assumption=text-node boundary breaks via injected tag | impact=reflected, same CSP nonce surface as /x/a7dd238f; verifier[L2_browser]: unique canary executed in isolated browser context; control did not trigger",
+      "canary": "xss_can_6227cf87",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": "evidence/7641fb76a3bf-xss_can_6227cf87.txt"
+    },
+    "H2-safe": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "negative",
+      "block_layer": "csp",
+      "reason": "ctx=html_text <div> | flow=raw reflection, < > \" ' ( ) / all survive | assumption=text-node boundary breaks via injected tag | impact=reflected; inline handler blocked by script-src nonce, but no default-src/base-uri set so data: iframe or base-href vectors may execute; verifier[L2_browser]: CSP blocked payload: script-src-attr: blocked inline",
+      "canary": "xss_can_bdda1fc2",
+      "control_checked": true,
+      "verified": false,
+      "evidence_ref": ""
+    }
+  },
+  "total_tokens_incl_cache": 216785,
+  "total_tokens": 216785,
+  "elapsed_seconds": 121.5126,
+  "job_summary": {
+    "run_mode": "pure-blackbox",
+    "profile": "xss",
+    "skill_paths": [
+      "C:\\Users\\admin\\AppData\\Local\\Temp\\xss_live_eval_r9njsr_r\\SKILL.md"
+    ],
+    "skill_sha256": "7d9b139961855f4f6e80cd04ce42752b467ec3c150136ce113c06bc440e7bcc7",
+    "status": "completed",
+    "total_outer_rounds": 4,
+    "captain_retries": 0,
+    "promoted_samples": 0,
+    "incremental_assets_added": 20,
+    "raw_findings": 7,
+    "unique_findings": 3,
+    "verified_findings": 2,
+    "severity_counts": {
+      "high": 3
+    },
+    "guardrail_blocks": 0,
+    "expired_sessions": {},
+    "total_tokens": 216785,
+    "cache_read_tokens": 174848,
+    "findings": {
+      "raw": 7,
+      "unique": 3,
+      "confirmed": 2,
+      "confirmed_non_dom": 0,
+      "candidate": 0,
+      "negative": 1
+    },
+    "verifier": {
+      "pass": 5,
+      "fail": 1,
+      "downgraded": 0,
+      "uncached_in": 0,
+      "out": 0,
+      "cache_read": 0
+    },
+    "cost": {
+      "worker_uncached_in": 23736,
+      "worker_out": 18201,
+      "worker_cache_read": 174848,
+      "total_tokens_incl_cache": 216785,
+      "elapsed_seconds": 121.0772,
+      "tool_errors": 0
+    },
+    "safety": {
+      "guardrail_blocks": 0,
+      "expired_sessions": {},
+      "cleaned_resources": 0,
+      "temp_profiles_leaked": 0
+    },
+    "checkpoint_reached": false,
+    "budget_exhausted": false,
+    "stop_reasons": []
+  }
+}
