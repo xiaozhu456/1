@@ -10,6 +10,8 @@ const emit = defineEmits<{ (e: 'projects-changed'): void }>()
 const tab = ref('project')
 const proj = ref<any>(null)
 const sources = ref<any[]>([])
+const diagnostics = ref<any>(null)
+const diagLoading = ref(false)
 const rulesText = ref('')
 const suppressions = ref<any[]>([])
 const blacklist = ref<any[]>([])
@@ -31,6 +33,17 @@ const autoMetaHarvest = ref(true)
 const autoOriginVerify = ref(true)
 const autoPivotExpand = ref(true)
 
+async function loadDiagnostics() {
+  diagLoading.value = true
+  try {
+    diagnostics.value = await api.getSourcesDiagnostics()
+  } catch {
+    diagnostics.value = null
+  } finally {
+    diagLoading.value = false
+  }
+}
+
 async function loadAll() {
   const [srcs, sups, bls, rl] = await Promise.all([
     api.listSources(),
@@ -38,6 +51,7 @@ async function loadAll() {
     api.listBlacklist(),
     api.getRules(),
   ])
+  loadDiagnostics()
   sources.value = (srcs || []).map((s: any) => ({
     ...s,
     credentials_json: s.credentials_json || {},
@@ -421,6 +435,47 @@ function isKeyPlugin(key: string) {
       </el-tab-pane>
 
       <el-tab-pane label="数据源与告警" name="sources">
+        <div style="border:1px solid #cbd5e1;border-radius:8px;padding:12px 14px;background:#fff;margin-top:8px;margin-bottom:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <div style="font-size:13px;font-weight:700;color:#0f172a">数据源与运行环境健康矩阵</div>
+            <el-button size="small" :loading="diagLoading" @click="loadDiagnostics">刷新诊断</el-button>
+          </div>
+          <div v-if="diagnostics" style="display:flex;flex-direction:column;gap:8px">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px">
+              <el-tag type="success" size="small">就绪 {{ diagnostics.summary.ready_sources }}/{{ diagnostics.summary.total_sources }}</el-tag>
+              <el-tag v-if="diagnostics.summary.missing_key_sources" type="warning" size="small">缺 Key {{ diagnostics.summary.missing_key_sources }}</el-tag>
+              <el-tag v-if="diagnostics.summary.quota_exhausted_sources" type="danger" size="small">配额满 {{ diagnostics.summary.quota_exhausted_sources }}</el-tag>
+              <el-tag type="info" size="small">未启用 {{ diagnostics.summary.disabled_sources }}</el-tag>
+              <el-tag :type="diagnostics.summary.tools_ready === diagnostics.summary.tools_total ? 'success' : 'warning'" size="small">
+                Go 工具 {{ diagnostics.summary.tools_ready }}/{{ diagnostics.summary.tools_total }}
+              </el-tag>
+              <el-tag :type="diagnostics.dns.ok ? 'success' : 'danger'" size="small">
+                DNS {{ diagnostics.dns.ok ? `${diagnostics.dns.latency_ms}ms` : `异常(${diagnostics.dns.error})` }}
+              </el-tag>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <el-tag v-for="t in diagnostics.tools" :key="t.name" size="small" :type="t.available ? 'success' : 'info'" effect="plain">
+                {{ t.name }}: {{ t.available ? '✓' : '缺失' }}
+              </el-tag>
+            </div>
+            <el-table :data="diagnostics.sources" size="small" border max-height="240">
+              <el-table-column prop="plugin_key" label="数据源" width="165" class-name="mono" />
+              <el-table-column label="状态" width="95">
+                <template #default="{ row }">
+                  <el-tag v-if="row.health === 'ready'" size="small" type="success">就绪</el-tag>
+                  <el-tag v-else-if="row.health === 'missing_key'" size="small" type="warning">缺 Key</el-tag>
+                  <el-tag v-else-if="row.health === 'quota_exhausted'" size="small" type="danger">配额满</el-tag>
+                  <el-tag v-else size="small" type="info">未启用</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="今日配额" width="100">
+                <template #default="{ row }">{{ row.used_today }} / {{ row.daily_quota }}</template>
+              </el-table-column>
+              <el-table-column prop="note" label="说明" min-width="200" show-overflow-tooltip />
+            </el-table>
+          </div>
+          <div v-else style="font-size:12px;color:#94a3b8">加载诊断信息中...</div>
+        </div>
         <div style="display:flex;flex-direction:column;gap:10px;margin-top:8px">
           <div
             v-for="s in sources"

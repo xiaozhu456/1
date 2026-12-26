@@ -2026,31 +2026,87 @@ def js_enrich_task(run_id: str, project_id: str, max_js: int = 60) -> dict[str, 
     resolver = make_dns_resolver((proj.get("policy_json") or {}).get("doh_url"))
     has_jsluice = bool(detect_cli_tools().get("jsluice", {}).get("available"))
 
-    all_js = [
-        n for n in store.list_nodes(project_id, NodeKind.JS_ASSET)
-        if n.get("in_scope") and not (n.get("props") or {}).get("http_status")
-    ]
-    all_js.sort(key=lambda n: (0 if (n.get("props") or {}).get("parent_service") else 1, n["canonical_key"]))
+    from urllib.parse import urlsplit as _us
+
+    _THIRD_PARTY_JS_MARKERS = (
+        "googletagmanager.com", "google-analytics.com", "gstatic.com", "googleapis.com",
+        "doubleclick.net", "hs-scripts.com", "hs-analytics.net", "hubspot.com", "hsforms.net",
+        "intercomcdn.com", "cdn.segment.com", "amplitude.com", "mixpanel.com", "hotjar.com",
+        "sentry-cdn.com", "cloudflareinsights.com", "jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com",
+        "clarity.ms", "linkedin.com", "facebook.net", "tiktok.com", "baidu.com", "cnzz.com",
+    )
+    _APP_BUNDLE_HINTS = ("app", "main", "index", "bundle", "chunk", "vendor", "runtime", "api", "admin", "portal", "config", "env", "route")
+
+    svc_index: dict[str, tuple[bool, int, str]] = {}
+    for sn in store.list_nodes(project_id, NodeKind.SERVICE):
+        if not sn.get("in_scope"):
+            continue
+        is_alive = sn.get("liveness_tier") in ("biz_alive", "auth_gated")
+        prio = int(sn.get("priority_score") or 0)
+        shost = (_us(sn["canonical_key"]).hostname or "").lower()
+        svc_index[sn["canonical_key"]] = (is_alive, prio, shost)
+
+    skipped_oos = 0
+    skipped_3p = 0
+    raw_js_nodes = store.list_nodes(project_id, NodeKind.JS_ASSET)
+    scored_js: list[tuple[tuple[int, int, int, int, str], dict[str, Any]]] = []
+    for n in raw_js_nodes:
+        if not n.get("in_scope"):
+            continue
+        pr = n.get("props") or {}
+        if pr.get("http_status") or pr.get("js_enrich_tried_at"):
+            continue
+        url = n["canonical_key"]
+        jhost = (_us(url).hostname or "").lower()
+        if any(jhost == mk or jhost.endswith(f".{mk}") for mk in _THIRD_PARTY_JS_MARKERS):
+            skipped_3p += 1
+            continue
+        if guard.classify_url(url) != ScopeStatus.IN_SCOPE:
+            skipped_oos += 1
+            continue
+        parent_svc = str(pr.get("parent_service") or "")
+        if not parent_svc:
+            parent_svc, _, _, _ = normalize_service_url(url)
+        p_alive, p_prio, p_host = svc_index.get(parent_svc, (False, 0, ""))
+        same_origin = bool(p_host and jhost == p_host)
+        low_path = (_us(url).path or "").lower()
+        is_app_bundle = any(hk in low_path for hk in _APP_BUNDLE_HINTS)
+        sort_key = (
+            0 if p_alive else 1,
+            -p_prio,
+            0 if same_origin else 1,
+            0 if is_app_bundle else 1,
+            url,
+        )
+        scored_js.append((sort_key, n))
+    scored_js.sort(key=lambda pair: pair[0])
+    all_js = [pair[1] for pair in scored_js]
 
     fetched = 0
+    fetch_errors = 0
     ep_added = 0
     secrets_found = 0
     sm_detected = 0
     import re as _re
     _SMAP_RE = _re.compile(r"//#\s*sourceMappingURL=(\S+)", _re.IGNORECASE)
+    now_iso = datetime.now(timezone.utc).isoformat()
 
     for jn in all_js[: max(1, min(int(max_js), 120))]:
         url = jn["canonical_key"]
-        if guard.classify_url(url) != ScopeStatus.IN_SCOPE:
-            continue
         resp = fetch_http_pinned(url, guard=guard, max_bytes=2 * 1024 * 1024, skip_binary=False, resolver=resolver)
         if resp.error_kind != "ok" or resp.status is None:
+            fetch_errors += 1
+            store.upsert_node(
+                project_id, NodeKind.JS_ASSET, url,
+                props_patch={"js_enrich_tried_at": now_iso, "js_fetch_error": str(resp.error_kind or "error")},
+            )
             continue
         fetched += 1
         jpatch: dict[str, Any] = {
             "http_status": int(resp.status),
             "body_len": len(resp.body),
             "content_type": resp.content_type,
+            "js_enrich_tried_at": now_iso,
         }
         if resp.status == 200 and resp.body:
             jpatch["sha256"] = hashlib.sha256(resp.body).hexdigest()[:16]
@@ -2106,7 +2162,18 @@ def js_enrich_task(run_id: str, project_id: str, max_js: int = 60) -> dict[str, 
         store.upsert_node(project_id, NodeKind.JS_ASSET, url, props_patch=jpatch)
     if ep_added or secrets_found or sm_detected:
         recorrelate_task.delay(project_id)
-    stats = {"source": "js_enrich", "candidates": len(all_js), "fetched": fetched, "ep_added": ep_added, "secrets_found": secrets_found, "sourcemaps_found": sm_detected, "jsluice_enabled": has_jsluice}
+    stats = {
+        "source": "js_enrich",
+        "candidates": len(all_js),
+        "skipped_third_party": skipped_3p,
+        "skipped_out_of_scope": skipped_oos,
+        "fetched": fetched,
+        "fetch_errors": fetch_errors,
+        "ep_added": ep_added,
+        "secrets_found": secrets_found,
+        "sourcemaps_found": sm_detected,
+        "jsluice_enabled": has_jsluice,
+    }
     store.update_scan_run(run_id, status=ScanStatus.COMPLETED, finished_at=datetime.now(timezone.utc).isoformat(), stats=stats)
     return stats
 
