@@ -264,6 +264,46 @@ console.log(JSON.stringify({
             cmd = rt.build_command(model_id="m", user_prompt="hi")
             self.assertIn("http_probe,get_flow_detail,replay_flow", cmd)
 
+    def test_is_noise_flow_and_prune_noise_filters_spa_polling_and_static_assets(self) -> None:
+        from loop_pentest.traffic import is_noise_flow
+
+        noisy = [
+            ("http://127.0.0.1:3000/socket.io/?EIO=4&transport=polling&t=abc", ""),
+            ("http://127.0.0.1:3000/ws/custom?EIO=4&transport=polling&sid=123", ""),
+            ("http://127.0.0.1:3000/sockjs-node/info", ""),
+            ("http://127.0.0.1:3000/assets/i18n/en.json", "application/json"),
+            ("http://127.0.0.1:3000/locales/zh/common.json", "application/json"),
+            ("http://127.0.0.1:3000/manifest.json", "application/json"),
+            ("http://127.0.0.1:3000/ngsw.json", "application/json"),
+            ("http://127.0.0.1:3000/static/bundle.js.map", ""),
+            ("http://127.0.0.1:3000/img/logo.webp", ""),
+            ("http://127.0.0.1:3000/api/dynamic-style", "text/css; charset=utf-8"),
+            ("http://127.0.0.1:3000/assets/app.mjs", ""),
+            ("http://127.0.0.1:3000/wasm/engine.wasm", "application/wasm"),
+        ]
+        for url, ct in noisy:
+            self.assertTrue(is_noise_flow(url, content_type=ct), f"expected noise: {url} ({ct})")
+
+        signal = [
+            ("http://127.0.0.1:3000/", "text/html; charset=utf-8"),
+            ("http://127.0.0.1:3000/rest/products/search?q=apple", "application/json"),
+            ("http://127.0.0.1:3000/api/Challenges/?name=Score%20Board", "application/json"),
+            ("http://127.0.0.1:3000/api/users/me", "application/json"),
+            ("http://127.0.0.1:3000/rest/languages", "application/json"),
+            ("http://127.0.0.1:3000/submit", "text/plain"),
+        ]
+        for url, ct in signal:
+            self.assertFalse(is_noise_flow(url, content_type=ct), f"expected signal: {url} ({ct})")
+
+        store = FlowStore()
+        store.add_flow(method="GET", url="http://127.0.0.1:3000/", response_content_type="text/html")
+        store.add_flow(method="GET", url="http://127.0.0.1:3000/socket.io/?EIO=4&transport=polling&t=1")
+        store.add_flow(method="GET", url="http://127.0.0.1:3000/assets/i18n/en.json", response_content_type="application/json")
+        store.add_flow(method="GET", url="http://127.0.0.1:3000/rest/products/search?q=", response_content_type="application/json")
+        removed = store.prune_noise()
+        self.assertEqual(removed, 2)
+        self.assertEqual([f.url for f in store.flows], ["http://127.0.0.1:3000/", "http://127.0.0.1:3000/rest/products/search?q="])
+
 
 if __name__ == "__main__":
     unittest.main()
