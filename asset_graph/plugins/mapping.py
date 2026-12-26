@@ -18,8 +18,14 @@ def _request_with_backoff(client: httpx.Client, method: str, url: str, **kwargs:
     """Execute HTTP request with bounded retry backoff on 429/502/503/504."""
     delays = (2.0, 5.0)
     last_resp: httpx.Response | None = None
+    verb = method.upper()
     for attempt in range(len(delays) + 1):
-        resp = client.request(method, url, **kwargs)
+        if verb == "GET":
+            resp = client.get(url, **kwargs)
+        elif verb == "POST":
+            resp = client.post(url, **kwargs)
+        else:
+            resp = client.request(verb, url, **kwargs)
         last_resp = resp
         if resp.status_code not in (429, 502, 503, 504) or attempt >= len(delays):
             return resp

@@ -57,3 +57,6 @@ echo "DEPLOY_OK commit=$Commit"
 "@
 
 $RemoteScript | ssh -o BatchMode=yes -o ConnectTimeout=10 $HostAlias "tr -d '\r' | bash -s"
+if ($LASTEXITCODE -ne 0) {
+    throw "Remote deploy failed with exit code $LASTEXITCODE"
+}

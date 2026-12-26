@@ -6,6 +6,7 @@ import re
 import unittest
 from pathlib import Path
 
+import asset_graph
 from asset_graph.models import (
     AssetCategory,
     AuthScheme,
@@ -19,7 +20,7 @@ from asset_graph.models import (
     StatusClass,
 )
 
-SCHEMA_PATH = Path(__file__).resolve().parent.parent / "asset_graph" / "db" / "schema_pg16.sql"
+SCHEMA_PATH = Path(asset_graph.__file__).resolve().parent / "db" / "schema_pg16.sql"
 
 
 def _extract_check_values(sql: str, column_name: str) -> set[str]:
