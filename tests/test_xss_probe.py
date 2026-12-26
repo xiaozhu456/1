@@ -530,6 +530,33 @@ class TestXssDifferentialProbe(unittest.TestCase):
         self.assertEqual(degraded.status, "candidate")
         self.assertEqual(degraded.block_layer, "env_unavailable")
 
+    def test_xss_probe_skips_external_js_on_json_response(self) -> None:
+        from loop_pentest.guardrail import ObservedExchange
+        from loop_pentest.models import TrafficSample
+        from loop_pentest.xss_probe import probe_sample_for_xss
+
+        calls: list[str] = []
+
+        class _JsonRequester:
+            def send_detailed(self, method: str, url: str, body: str = "", headers=None):
+                calls.append(url)
+                return ObservedExchange(
+                    method=method,
+                    url=url,
+                    status=200,
+                    request_body=body,
+                    response_body='{"html":"<script src=\\"/app.js\\"></script>"}',
+                    response_headers={"Content-Type": "application/json; charset=utf-8"},
+                )
+
+        sample = TrafficSample(sample_id="j1", method="GET", url="http://127.0.0.1/api/search?q=hi")
+        obs = probe_sample_for_xss(sample, _JsonRequester())
+        assert obs is not None
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(obs.external_js, ())
+        self.assertEqual(obs.priority, "low")
+        self.assertIn("Fast path:", obs.format_for_prompt())
+
 
 if __name__ == "__main__":
     unittest.main()

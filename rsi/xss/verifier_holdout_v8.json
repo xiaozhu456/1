@@ -1,0 +1,75 @@
+{
+  "mode": "verifier",
+  "split": "holdout",
+  "skill_path": null,
+  "skill_sha256": null,
+  "skill_lines": null,
+  "tp": 2,
+  "fn": 0,
+  "fp": 0,
+  "tn": 2,
+  "unresolved": 0,
+  "case_results": {
+    "H1-vuln": "confirmed",
+    "H1-safe": "negative",
+    "H2-vuln": "confirmed",
+    "H2-safe": "negative"
+  },
+  "case_expectations": {
+    "H1-vuln": "confirmed",
+    "H1-safe": "negative",
+    "H2-vuln": "confirmed",
+    "H2-safe": "negative"
+  },
+  "case_details": {
+    "H1-vuln": {
+      "status": "confirmed",
+      "layer": "L2_browser",
+      "block_layer": "",
+      "reason": "unique canary executed in isolated browser context; control did not trigger",
+      "canary": "xss_can_0b97914f",
+      "control_triggered": false,
+      "payload_triggered": true,
+      "csp_violations": [],
+      "elapsed_seconds": 1.334
+    },
+    "H1-safe": {
+      "status": "negative",
+      "layer": "L2_browser",
+      "block_layer": "sanitizer",
+      "reason": "payload reflected only in escaped form (json-string)",
+      "canary": "xss_can_77bcd4ff",
+      "control_triggered": false,
+      "payload_triggered": false,
+      "csp_violations": [],
+      "elapsed_seconds": 0.977
+    },
+    "H2-vuln": {
+      "status": "confirmed",
+      "layer": "L2_browser",
+      "block_layer": "",
+      "reason": "unique canary executed in isolated browser context; control did not trigger",
+      "canary": "xss_can_22671304",
+      "control_triggered": false,
+      "payload_triggered": true,
+      "csp_violations": [],
+      "elapsed_seconds": 0.5751
+    },
+    "H2-safe": {
+      "status": "negative",
+      "layer": "L2_browser",
+      "block_layer": "csp",
+      "reason": "CSP blocked payload: script-src-elem: blocked inline @line 1",
+      "canary": "xss_can_00f66816",
+      "control_triggered": false,
+      "payload_triggered": false,
+      "csp_violations": [
+        "script-src-elem: blocked inline @line 1"
+      ],
+      "elapsed_seconds": 1.5725
+    }
+  },
+  "total_tokens_incl_cache": 0,
+  "total_tokens": 0,
+  "elapsed_seconds": 4.9511
+}

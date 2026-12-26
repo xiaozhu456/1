@@ -316,6 +316,89 @@ class TestBladeInLoopControls(unittest.TestCase):
                 self.assertEqual(round_rows[0]["returncode"], -1)
                 self.assertTrue(round_rows[0]["timed_out"])
 
+    def test_http_probe_budget_nudge_and_hard_cap(self) -> None:
+        import subprocess
+
+        gw = GuardrailGateway(ScopePolicy(allowed_hosts=("127.0.0.1",)), transport=UrllibTransport())
+        with GuardrailHttpProxy(gw, browser_pool_size=1) as proxy:
+            node_script = """
+import registerExt from "./loop_pentest/pi_extensions/http_probe.mjs";
+const tools = new Map();
+registerExt({ registerTool(def) { tools.set(def.name, def); } });
+const out = [];
+for (let i = 0; i < 6; i++) {
+  const res = await tools.get("http_probe").execute(String(i), { method: "GET", url: process.env.TARGET_URL });
+  out.push({ text: res.content[0].text, exhausted: Boolean(res.details?.budget_exhausted) });
+}
+const sub = await tools.get("submit_poc").execute("s1", {
+  vuln_type: "XSS",
+  endpoint: process.env.TARGET_URL,
+  parameter: "q",
+  canary_marker: "xss_can_deadbeef",
+  read_request: { method: "GET", url: process.env.TARGET_URL + "?q=alert(1)" },
+});
+out.push({ submit: sub.content[0].text });
+console.log(JSON.stringify(out));
+"""
+            env = {
+                "PENTEST_PROXY": proxy.proxy_url,
+                "PENTEST_MAX_PROBES": "4",
+                "TARGET_URL": f"{self.base_url}/xss",
+                "SystemRoot": "C:\\Windows",
+            }
+            proc = subprocess.run(
+                ["node", "--input-type=module", "-e", node_script],
+                cwd="e:\\ai\\gemini",
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=True,
+            )
+            results = json.loads(proc.stdout.strip())
+            self.assertIn("[budget]", results[0]["text"])
+            self.assertTrue(results[4]["exhausted"])
+            self.assertIn("[budget_exhausted]", results[4]["text"])
+            self.assertIn("canary_marker_not_present_in_request", results[6]["submit"])
+
+    def test_proxy_browser_pool_limits_launches_and_handles_concurrent_requests(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        gw = GuardrailGateway(ScopePolicy(allowed_hosts=("127.0.0.1",)), transport=UrllibTransport())
+        with GuardrailHttpProxy(gw, browser_pool_size=2) as proxy:
+            def _open(_idx: int) -> int:
+                code, data = _post_json(
+                    f"{proxy.proxy_url}/__pentest__/browser_open",
+                    {"url": f"{self.base_url}/xss?q=pool_test"},
+                )
+                self.assertEqual(code, 200, data)
+                return code
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                codes = list(pool.map(_open, range(4)))
+            self.assertEqual(codes, [200, 200, 200, 200])
+            self.assertLessEqual(proxy.browser_launch_count, 2)
+            self.assertGreaterEqual(proxy.browser_launch_count, 1)
+
+    def test_submit_poc_rejects_missing_canary_without_browser_launch(self) -> None:
+        gw = GuardrailGateway(ScopePolicy(allowed_hosts=("127.0.0.1",)), transport=UrllibTransport())
+        with GuardrailHttpProxy(gw, browser_pool_size=1) as proxy:
+            code, data = _post_json(
+                f"{proxy.proxy_url}/__pentest__/submit_poc",
+                {
+                    "vuln_type": "XSS",
+                    "endpoint": f"{self.base_url}/xss",
+                    "parameter": "q",
+                    "canary_marker": "xss_can_missing1",
+                    "read_request": {"method": "GET", "url": f"{self.base_url}/xss?q=alert(1)"},
+                },
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(data["status"], "candidate")
+            self.assertEqual(data["reason"], "canary_marker_not_present_in_request")
+            self.assertIn("hint", data)
+            self.assertEqual(proxy.browser_launch_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

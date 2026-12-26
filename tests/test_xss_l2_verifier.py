@@ -323,6 +323,81 @@ class TestXssL2Verifier(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2.0)
 
+    def test_console_noise_escalation_and_entity_encoded_js_href_in_chromium(self) -> None:
+        import threading
+        import urllib.parse
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class _V4Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                parsed = urllib.parse.urlsplit(self.path)
+                params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                if parsed.path == "/console-echo":
+                    q = params.get("q", [""])[0]
+                    # App logs query param via console.log and only escapes double quotes.
+                    safe_q = q.replace('"', "&quot;").replace("<", "&lt;")
+                    body = f"<html><body><script>console.log('search=' + '{safe_q}');</script></body></html>"
+                elif parsed.path == "/href-entity":
+                    kw = params.get("keyword", [""])[0]
+                    body = f'<html><body><a href="{kw}">open</a></body></html>'
+                else:
+                    body = "<html><body>ok</body></html>"
+                raw = body.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _V4Handler)
+        port = server.server_port
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        gw = GuardrailGateway(ScopePolicy(allowed_hosts=("127.0.0.1",)), transport=UrllibTransport())
+        try:
+            with XssVerifier(timeout_ms=5000) as verifier:
+                # 1) Control echoes into console.log -> verifier escalates console.log(...) to window.__xss_canary__=(...)
+                f_console = Finding(
+                    vuln_type="XSS",
+                    severity="high",
+                    endpoint=f"{base}/console-echo",
+                    parameter="q",
+                    title="console-noise-escalation",
+                    evidence="",
+                    repro_request=f"GET /console-echo?q={urllib.parse.quote(chr(39) + ');console.log(' + chr(39) + 'xss_can_11223344' + chr(39) + ');//')}",
+                    model_id="m",
+                    round_idx=1,
+                    evidence_marker="xss_can_11223344",
+                )
+                r_console = verifier.verify(f_console, {base}, requester=gw, allowed_hosts=("127.0.0.1",))
+                self.assertEqual(r_console.status, "confirmed", r_console.reason)
+                self.assertFalse(r_console.control_triggered)
+
+                # 2) HTML-entity-encoded javascript: href clicked automatically via DOM check
+                payload_href = "java&#115;cript:alert('xss_can_99887766')"
+                f_href = Finding(
+                    vuln_type="XSS",
+                    severity="high",
+                    endpoint=f"{base}/href-entity",
+                    parameter="keyword",
+                    title="entity-href",
+                    evidence="",
+                    repro_request=f"GET /href-entity?keyword={urllib.parse.quote(payload_href, safe='')}",
+                    model_id="m",
+                    round_idx=1,
+                    evidence_marker="xss_can_99887766",
+                )
+                r_href = verifier.verify(f_href, {base}, requester=gw, allowed_hosts=("127.0.0.1",))
+                self.assertEqual(r_href.status, "confirmed", r_href.reason)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()
