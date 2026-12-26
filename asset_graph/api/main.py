@@ -602,6 +602,10 @@ def list_nodes(
     auth_outlier: bool = False,
     edge_side_site: bool = False,
     non_cdn_vuln_ip: bool = False,
+    ai_high_risk: bool = False,
+    has_js_secrets: bool = False,
+    tarpit_suspected: bool = False,
+    hide_tarpit: bool = False,
     subnet_24: str | None = None,
     q: str | None = None,
     limit: int = Query(100, ge=1, le=500),
@@ -619,6 +623,8 @@ def list_nodes(
         "has_openapi_or_sourcemap": has_openapi_or_sourcemap,
         "has_customization": has_customization, "auth_outlier": auth_outlier,
         "edge_side_site": edge_side_site, "non_cdn_vuln_ip": non_cdn_vuln_ip,
+        "ai_high_risk": ai_high_risk, "has_js_secrets": has_js_secrets,
+        "tarpit_suspected": tarpit_suspected, "hide_tarpit": hide_tarpit,
         "subnet_24": subnet_24, "q": q, "limit": limit, "offset": offset,
     }
     items, total = _store().query_nodes(pid, filters)

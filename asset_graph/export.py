@@ -146,7 +146,7 @@ def build_service_context_pack(
         "console_harvest_sources": list(props.get("console_harvest_sources") or []),
         "meta_clues": list(props.get("meta_clues") or [])[:20],
         "verified_origins": list(props.get("verified_origins") or [])[:10],
-        "internetdb_vulns": list(props.get("vulns") or [])[:25],
+        "internetdb_vulns": list(props.get("internetdb_vulns") or props.get("vulns") or [])[:25],
         "version_coexistence": list(props.get("version_coexistence") or []),
         "version_status_map": dict(props.get("version_status_map") or {}),
         "version_auth_gap": bool(props.get("version_auth_gap", False)),

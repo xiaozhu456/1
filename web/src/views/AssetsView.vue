@@ -66,6 +66,9 @@ const capsules = [
   { key: 'auth_outlier', label: '鉴权异常子系统' },
   { key: 'edge_side', label: '同证/旁站边缘' },
   { key: 'vuln_ip', label: '非CDN高危IP' },
+  { key: 'ai_high_risk', label: 'AI 高危线索' },
+  { key: 'js_secrets', label: 'JS 密钥线索' },
+  { key: 'tarpit', label: 'Tarpit 疑似噪音' },
 ]
 
 async function fetchNodes() {
@@ -77,6 +80,7 @@ async function fetchNodes() {
       q: q.value || undefined,
       only_rep: kind.value === 'service' && onlyRep.value ? true : undefined,
       hide_suppressed: hideSuppressed.value,
+      hide_tarpit: activeCapsule.value !== 'tarpit' && hideSuppressed.value,
       include_inferred: includeInferred.value,
       triage_status: triageFilter.value || undefined,
       limit: 150,
@@ -102,6 +106,23 @@ async function fetchNodes() {
       params.only_rep = undefined
       params.non_cdn_vuln_ip = true
       params.hide_suppressed = false
+    }
+    if (activeCapsule.value === 'ai_high_risk') {
+      params.kind = 'service'
+      params.only_rep = undefined
+      params.ai_high_risk = true
+    }
+    if (activeCapsule.value === 'js_secrets') {
+      params.kind = 'service'
+      params.only_rep = undefined
+      params.has_js_secrets = true
+    }
+    if (activeCapsule.value === 'tarpit') {
+      params.kind = 'service'
+      params.only_rep = undefined
+      params.tarpit_suspected = true
+      params.hide_suppressed = false
+      params.hide_tarpit = false
     }
 
     const res = await api.listNodes(props.projectId, params)

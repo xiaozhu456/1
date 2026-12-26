@@ -8,7 +8,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import Integer, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -1080,6 +1080,27 @@ class PGAssetStore:
                     func.jsonb_array_length(func.coalesce(Node.props["internetdb_vulns"], text("'[]'::jsonb"))) > 0,
                     func.coalesce(Node.props["cdn_waf_vendor"].astext, "") == "",
                 )
+            if filters.get("ai_high_risk"):
+                q = q.where(
+                    Node.kind == NodeKind.SERVICE.value,
+                    Node.props.has_key("ai_analysis"),
+                    (
+                        (func.jsonb_array_length(func.coalesce(Node.props["ai_analysis"]["risk_tags"], text("'[]'::jsonb"))) > 0)
+                        | (func.coalesce(Node.props["ai_analysis"]["suggested_boost"].astext, "0").cast(Integer) >= 10)
+                    ),
+                )
+            if filters.get("has_js_secrets"):
+                q = q.where(
+                    Node.kind == NodeKind.SERVICE.value,
+                    func.jsonb_array_length(func.coalesce(Node.props["js_secret_hints"], text("'[]'::jsonb"))) > 0,
+                )
+            if filters.get("tarpit_suspected"):
+                q = q.where(
+                    Node.kind == NodeKind.SERVICE.value,
+                    Node.props["tarpit_suspected"].astext == "true",
+                )
+            elif filters.get("hide_tarpit"):
+                q = q.where(func.coalesce(Node.props["tarpit_suspected"].astext, "false") != "true")
             total = int(s.execute(select(func.count()).select_from(q.subquery())).scalar_one())
             limit = min(500, max(1, int(filters.get("limit", 100))))
             offset = max(0, int(filters.get("offset", 0)))

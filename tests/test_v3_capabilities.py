@@ -129,7 +129,7 @@ class V3CoreCapabilitiesTests(unittest.TestCase):
                 "verified_origins": [{"ip": "1.2.3.4", "confidence": 85}],
                 "meta_clues": [{"kind": "csp", "value": "api.acme.com"}],
                 "js_secret_hints": [{"kind": "tok", "snippet": "[REDACTED]"}],
-                "vulns": ["CVE-2024-0001"],
+                "internetdb_vulns": ["CVE-2024-0001"],
                 "tarpit_suspected": False,
                 "ai_analysis": {"mode": "llm", "summary": "ok"},
             },
@@ -138,6 +138,33 @@ class V3CoreCapabilitiesTests(unittest.TestCase):
         self.assertEqual(len(pack["verified_origins"]), 1)
         self.assertEqual(pack["internetdb_vulns"], ["CVE-2024-0001"])
         self.assertEqual(pack["ai_analysis"]["mode"], "llm")
+
+    def test_sources_diagnostics_zero_secret_and_states(self) -> None:
+        import asset_graph.api.main as api_main
+
+        fake_sources = [
+            {"plugin_key": "ct_crtsh", "display_name": "crt.sh", "enabled": True, "credentials_json": {}, "config_json": {}, "daily_quota": 100, "used_today": 1},
+            {"plugin_key": "otx_pdns", "display_name": "OTX", "enabled": True, "credentials_json": {}, "config_json": {}, "daily_quota": 100, "used_today": 0},
+            {"plugin_key": "mapping_fofa", "display_name": "FOFA", "enabled": True, "credentials_json": {"api_key": "SUPER_SECRET_TOKEN"}, "config_json": {}, "daily_quota": 5, "used_today": 5},
+            {"plugin_key": "webhook_generic", "display_name": "Webhook", "enabled": False, "credentials_json": {}, "config_json": {}, "daily_quota": 100, "used_today": 0},
+        ]
+
+        class FakeStore:
+            def list_sources(self, redact_creds: bool = True):
+                return fake_sources
+
+        with patch.object(api_main, "_store", return_value=FakeStore()), patch(
+            "asset_graph.plugins.cli_scanners.detect_cli_tools",
+            return_value={"jsluice": {"available": True, "path": "/opt/tools/jsluice"}},
+        ), patch("socket.getaddrinfo", return_value=[]):
+            diag = api_main.sources_diagnostics(_user={"username": "admin", "role": "admin"})
+        raw_json = json.dumps(diag, ensure_ascii=False)
+        self.assertNotIn("SUPER_SECRET_TOKEN", raw_json)
+        self.assertEqual(diag["summary"]["ready_sources"], 1)
+        self.assertEqual(diag["summary"]["missing_key_sources"], 1)
+        self.assertEqual(diag["summary"]["quota_exhausted_sources"], 1)
+        self.assertEqual(diag["summary"]["disabled_sources"], 1)
+        self.assertTrue(diag["dns"]["ok"])
 
     def test_console_harvester_new_consoles(self) -> None:
         from asset_graph.probe import HttpResponseData
