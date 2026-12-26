@@ -63,7 +63,7 @@
 - 同一根因的多个 URL → 不是多个漏洞。
 - 只验证了一半（能触发但影响不明）→ candidate。
 ## 跨类线索交接
-遇非本类高价值原语（未鉴权端点、可控 URL 请求、原始 HTML 输出、文件可控写、内部报错泄露），不要直接丢弃为 negative；提交脱敏线索，由引擎写入 rsi/clues.jsonl。
+遇非本类高价值原语（未鉴权端点、可控 URL 请求、原始 HTML 输出、文件可控写、内部报错泄露），不要直接丢弃为 negative；脱敏后简要记入 `coverage_notes` 供上层接力。
 线索字段：source_vuln / primitive / target / param / evidence_ref / suggested_next；运行期 Worker 不读取 rsi/，也不修改任何 SKILL.md。
 线索只作弱接力起点：上层调度器按 suggested_next 注入对应专项，专项之间不互读 SKILL.md。
 同一线索保留独立证据指针；不得包含 Cookie、Token 或目标源码片段。

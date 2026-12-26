@@ -28,7 +28,7 @@ class TestP0SkillsAndRsiSkeleton(unittest.TestCase):
         self.assertEqual(tail[5], "## 工具降级")
         joined = "\n".join(tail)
         for required in (
-            "rsi/clues.jsonl",
+            "coverage_notes",
             "source_vuln / primitive / target / param / evidence_ref / suggested_next",
             "Worker 不读取 rsi/",
             "不互读 SKILL.md",
