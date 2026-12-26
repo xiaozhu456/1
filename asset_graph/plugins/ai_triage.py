@@ -8,11 +8,54 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import time
 from typing import Any
-from urllib.request import Request, urlopen
+
+import httpx
 
 from ..guardrail import redact_secrets
 from ..models import utc_now_iso
+
+_VALID_RISK_TAGS = frozenset({
+    "auth_bypass_hint",
+    "origin_exposure",
+    "console_exposed",
+    "legacy_api",
+    "secret_exposure",
+    "cors_risk",
+    "version_auth_gap",
+    "b_side_exposed",
+    "sourcemap_leak",
+    "shadow_asset",
+})
+_JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
+
+
+def _clamp_boost(raw: Any) -> int:
+    try:
+        return max(-5, min(20, int(round(float(raw)))))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _extract_json_object(content: str) -> dict[str, Any] | None:
+    txt = (content or "").strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\s*```$", "", txt)
+    try:
+        obj = json.loads(txt)
+        return obj if isinstance(obj, dict) else None
+    except json.JSONDecodeError:
+        m = _JSON_OBJ_RE.search(txt)
+        if not m:
+            return None
+        try:
+            obj = json.loads(m.group(0))
+            return obj if isinstance(obj, dict) else None
+        except json.JSONDecodeError:
+            return None
 
 
 def build_heuristic_brief(url: str, context_pack: dict[str, Any]) -> dict[str, Any]:
@@ -101,18 +144,29 @@ def build_heuristic_brief(url: str, context_pack: dict[str, Any]) -> dict[str, A
         "next_checks": checks[:8],
         "confidence": 0.7 if notes else 0.45,
         "mode": "heuristic",
-        "model": "rule-based-v2.2",
+        "model": "rule-based-v3.0",
+        "risk_tags": sorted(set(
+            (["console_exposed"] if context_pack.get("console_harvest_sources") else [])
+            + (["version_auth_gap"] if context_pack.get("version_auth_gap") else [])
+            + (["sourcemap_leak"] if context_pack.get("sourcemap_blind_hit") or context_pack.get("sourcemap_first_party_sources") else [])
+            + (["cors_risk"] if context_pack.get("cors_risk_hint") else [])
+            + (["shadow_asset"] if context_pack.get("is_shadow_candidate") else [])
+            + (["secret_exposure"] if context_pack.get("js_secret_hints") else [])
+        )),
+        "suggested_boost": min(20, 5 * len(notes)),
         "analyzed_at": utc_now_iso(),
     }
 
 
 def build_triage_prompt(url: str, context_pack: dict[str, Any]) -> str:
     """Render a compact, redacted JSON-only analysis prompt for an OpenAI-compatible LLM."""
-    compact = json.dumps(context_pack, ensure_ascii=False)[:6000]
+    compact = json.dumps(context_pack, ensure_ascii=False)[:7000]
     compact = redact_secrets(compact)
     return (
         "你是资深授权资产暴露面分析助手。请基于以下资产采集上下文（纯事实数据），输出严格 JSON 对象（不要 Markdown 代码块），字段：\n"
-        '{"summary": "一句话定性", "auth_assessment": "鉴权与白名单判断", "attack_surface_notes": ["关键观察"], "next_checks": ["按ROI排序的可执行只读/授权核查步骤"], "confidence": 0.0-1.0}\n'
+        '{"summary": "一句话定性", "auth_assessment": "鉴权与白名单判断", "attack_surface_notes": ["关键观察"], '
+        '"next_checks": ["按ROI排序的可执行只读/授权核查步骤"], "risk_tags": ["仅限 auth_bypass_hint/origin_exposure/console_exposed/legacy_api/secret_exposure/cors_risk/version_auth_gap/b_side_exposed/sourcemap_leak/shadow_asset"], '
+        '"suggested_boost": -5到20整数, "confidence": 0.0-1.0}\n'
         f"目标：{url}\n"
         f"上下文：{compact}"
     )
@@ -125,9 +179,9 @@ def analyze_node_with_llm(
     api_base: str | None = None,
     api_key: str | None = None,
     model: str | None = None,
-    timeout: float = 25.0,
+    timeout: float = 30.0,
 ) -> dict[str, Any]:
-    """Call an OpenAI-compatible chat completion API; gracefully fall back to `build_heuristic_brief`."""
+    """Call an OpenAI-compatible chat completion API via httpx with retry/backoff; fall back to heuristic."""
     eff_key = (api_key if api_key is not None else os.environ.get("AG_LLM_API_KEY", "")).strip()
     eff_base = (api_base if api_base is not None else os.environ.get("AG_LLM_API_BASE", "https://api.openai.com/v1")).strip().rstrip("/")
     eff_model = (model if model is not None else os.environ.get("AG_LLM_MODEL", "gpt-4o-mini")).strip()
@@ -135,7 +189,12 @@ def analyze_node_with_llm(
     if not eff_key or not eff_base.startswith(("http://", "https://")):
         return build_heuristic_brief(url, context_pack)
 
-    payload = {
+    endpoint = f"{eff_base}/chat/completions"
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {eff_key}",
+    }
+    base_payload: dict[str, Any] = {
         "model": eff_model,
         "temperature": 0.2,
         "messages": [
@@ -143,29 +202,38 @@ def analyze_node_with_llm(
             {"role": "user", "content": build_triage_prompt(url, context_pack)},
         ],
     }
-    req = Request(
-        f"{eff_base}/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {eff_key}",
-        },
-        method="POST",
-    )
+
+    delays = (1.5, 4.0)
     try:
-        with urlopen(req, timeout=timeout) as resp:
-            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+            resp: httpx.Response | None = None
+            for attempt in range(len(delays) + 1):
+                payload = dict(base_payload)
+                if attempt == 0:
+                    payload["response_format"] = {"type": "json_object"}
+                resp = client.post(endpoint, json=payload, headers=headers)
+                if resp.status_code == 400 and attempt == 0:
+                    # Provider may reject response_format -> retry plain JSON prompt immediately
+                    resp = client.post(endpoint, json=base_payload, headers=headers)
+                if resp.status_code not in (429, 502, 503, 504) or attempt >= len(delays):
+                    break
+                time.sleep(delays[attempt])
+            assert resp is not None
+            resp.raise_for_status()
+            raw = resp.json()
         content = str((((raw.get("choices") or [{}])[0].get("message") or {}).get("content")) or "").strip()
-        if content.startswith("```"):
-            content = content.strip("`").lstrip("json").strip()
-        parsed = json.loads(content)
+        parsed = _extract_json_object(content)
         if not isinstance(parsed, dict):
             return build_heuristic_brief(url, context_pack)
+        raw_tags = parsed.get("risk_tags") or []
+        clean_tags = sorted({str(t).strip().lower() for t in raw_tags if str(t).strip().lower() in _VALID_RISK_TAGS})
         return {
             "summary": redact_secrets(str(parsed.get("summary") or ""))[:400],
             "auth_assessment": redact_secrets(str(parsed.get("auth_assessment") or ""))[:400],
             "attack_surface_notes": [redact_secrets(str(x))[:200] for x in (parsed.get("attack_surface_notes") or [])][:10],
             "next_checks": [redact_secrets(str(x))[:200] for x in (parsed.get("next_checks") or [])][:10],
+            "risk_tags": clean_tags[:8],
+            "suggested_boost": _clamp_boost(parsed.get("suggested_boost", 0)),
             "confidence": max(0.0, min(1.0, float(parsed.get("confidence") or 0.6))),
             "mode": "llm",
             "model": eff_model,

@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 from ..models import normalize_domain, normalize_ip
+from .free_intel import _ipv4_client
 
 
 def query_pdns_generic(
@@ -38,7 +39,7 @@ def query_pdns_generic(
         hname = str(credentials.get("header_name") or "Authorization")
         headers[hname] = f"Bearer {api_key}" if config.get("bearer") and not api_key.lower().startswith("bearer ") else api_key
 
-    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+    with _ipv4_client(timeout) as client:
         resp = client.get(url, headers=headers)
         resp.raise_for_status()
         payload = resp.json()

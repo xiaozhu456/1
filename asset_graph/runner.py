@@ -759,28 +759,45 @@ class AssetGraphRunner:
                 cls["scan_decision"] = ScanDecision.OBSERVE_ONLY
                 cls["wildcard_folded"] = True
 
-        # Safe single OPTIONS probe to populate allow_methods & CORS posture (P2-1)
+        # Safe single OPTIONS probe + read-only CORS arbitrary Origin reflection check
         cors_risk_hint = ""
         if (
-            not cls["allow_methods"]
-            and cls["liveness_tier"] in (LivenessTier.BIZ_ALIVE, LivenessTier.AUTH_GATED)
+            cls["liveness_tier"] in (LivenessTier.BIZ_ALIVE, LivenessTier.AUTH_GATED)
             and baseline_mode != BaselineMode.HARD_LOCK_ALL
-            and bool(self.config.policy_json.get("enable_options_probe", True))
         ):
-            opt_r = fetch_http_pinned(
-                f"{svc_key}/", guard=self.guard, method="OPTIONS", max_bytes=4096, resolver=self.resolver
-            )
-            if opt_r.error_kind == "ok" and opt_r.status is not None and opt_r.status < 500:
-                oh = {k.lower(): v for k, v in opt_r.headers.items()}
-                methods_seen: set[str] = set(cls["allow_methods"])
-                for hname in ("allow", "access-control-allow-methods"):
-                    for m in oh.get(hname, "").split(","):
-                        mm = m.strip().upper()
-                        if mm and mm in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
-                            methods_seen.add(mm)
-                cls["allow_methods"] = sorted(methods_seen)
-                if oh.get("access-control-allow-origin", "").strip() == "*" and oh.get("access-control-allow-credentials", "").strip().lower() == "true":
-                    cors_risk_hint = "wildcard_origin_with_credentials"
+            if not cls["allow_methods"] and bool(self.config.policy_json.get("enable_options_probe", True)):
+                opt_r = fetch_http_pinned(
+                    f"{svc_key}/", guard=self.guard, method="OPTIONS", max_bytes=4096, resolver=self.resolver
+                )
+                if opt_r.error_kind == "ok" and opt_r.status is not None and opt_r.status < 500:
+                    oh = {k.lower(): v for k, v in opt_r.headers.items()}
+                    methods_seen: set[str] = set(cls["allow_methods"])
+                    for hname in ("allow", "access-control-allow-methods"):
+                        for m in oh.get(hname, "").split(","):
+                            mm = m.strip().upper()
+                            if mm and mm in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
+                                methods_seen.add(mm)
+                    cls["allow_methods"] = sorted(methods_seen)
+                    if oh.get("access-control-allow-origin", "").strip() == "*" and oh.get("access-control-allow-credentials", "").strip().lower() == "true":
+                        cors_risk_hint = "wildcard_origin_with_credentials"
+            if not cors_risk_hint and bool(self.config.policy_json.get("enable_cors_probe", True)):
+                probe_origin = "https://ag-cors-probe.invalid"
+                cors_r = fetch_http_pinned(
+                    f"{svc_key}/",
+                    guard=self.guard,
+                    method="GET",
+                    extra_headers={"Origin": probe_origin},
+                    max_bytes=2048,
+                    resolver=self.resolver,
+                )
+                if cors_r.error_kind == "ok" and cors_r.status is not None and cors_r.status < 500:
+                    ch = {k.lower(): v for k, v in cors_r.headers.items()}
+                    acao = ch.get("access-control-allow-origin", "").strip().lower()
+                    acac = ch.get("access-control-allow-credentials", "").strip().lower()
+                    if acao == probe_origin and acac == "true":
+                        cors_risk_hint = "arbitrary_origin_reflected_with_credentials"
+                    elif acao == "*" and acac == "true":
+                        cors_risk_hint = "wildcard_origin_with_credentials"
 
         fav_mmh3 = ""
         fav_sha = ""

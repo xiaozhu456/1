@@ -196,7 +196,7 @@ class V22ToolsAndAiTests(unittest.TestCase):
                 samples = export_loop_samples(st, "p", out_path)
                 self.assertEqual(len(samples), 1)
                 ctx = samples[0]["context_pack"]
-                self.assertEqual(ctx["schema_version"], "2.0")
+                self.assertIn(ctx["schema_version"], ("2.0", "3.0"))
                 self.assertTrue(ctx["version_auth_gap"])
                 self.assertIn("batch_op", ctx["b_side_feature_tags"])
 

@@ -349,8 +349,8 @@ def harvest_console_inventory(
                     clean_jdbc = redact_secrets(raw_jdbc.split("?", 1)[0])
                     _add_unique(clues, {"clue_type": ClueType.INTERNAL_TOPOLOGY.value, "value": f"druid_db:{clean_jdbc}"[:140]}, seen_clue)
 
-    # 14. Swagger resources group discovery
-    if "api-doc-platform" in tags:
+    # 14. Swagger / OpenAPI / Knife4j direct endpoint & group discovery
+    if "api-doc-platform" in tags or "swagger" in tags or "openapi" in tags or "knife4j" in tags:
         res = _get("/swagger-resources")
         if isinstance(res, list):
             harvested_sources.append("swagger_resources")
@@ -358,6 +358,49 @@ def harvest_console_inventory(
                 if isinstance(item, dict) and item.get("url"):
                     doc_url = urljoin(f"{svc_key}/", str(item["url"]))
                     _add_unique(clues, {"clue_type": ClueType.OPENAPI_REF.value, "value": doc_url[:180]}, seen_clue)
+        for doc_path in ("/v3/api-docs", "/v2/api-docs", "/openapi.json"):
+            doc = _get(doc_path)
+            if isinstance(doc, dict) and isinstance(doc.get("paths"), dict):
+                harvested_sources.append(f"openapi:{doc_path.strip('/')}")
+                for p, methods in list(doc["paths"].items())[:200]:
+                    if not isinstance(p, str) or not p.startswith("/"):
+                        continue
+                    if isinstance(methods, dict):
+                        for m in methods.keys():
+                            if str(m).upper() in ("GET", "POST", "PUT", "DELETE", "PATCH"):
+                                _add_unique(endpoints, {"method": str(m).upper(), "path": p[:160]}, seen_ep)
+                    else:
+                        _add_unique(endpoints, {"method": "ANY", "path": p[:160]}, seen_ep)
+                break
+
+    # 15. YApi public group / exposure check
+    if "yapi" in tags:
+        yp = _get("/api/group/list")
+        rows = (yp or {}).get("data") if isinstance(yp, dict) else None
+        if isinstance(rows, list):
+            harvested_sources.append("yapi_groups")
+            for g in rows[:50]:
+                if isinstance(g, dict) and g.get("group_name"):
+                    _add_unique(clues, {"clue_type": ClueType.INTERNAL_TOPOLOGY.value, "value": f"yapi_group:{g['group_name']}"[:120]}, seen_clue)
+
+    # 16. Kibana status metadata
+    if "kibana" in tags:
+        ks = _get("/api/status")
+        if isinstance(ks, dict) and (ks.get("version") or ks.get("name")):
+            harvested_sources.append("kibana_status")
+            ver = (ks.get("version") or {}).get("number") if isinstance(ks.get("version"), dict) else str(ks.get("version") or "")
+            if ver:
+                _add_unique(clues, {"clue_type": ClueType.INTERNAL_TOPOLOGY.value, "value": f"kibana_version:{ver}"[:80]}, seen_clue)
+
+    # 17. RabbitMQ Management overview (cluster nodes & version only)
+    if "rabbitmq" in tags:
+        rmq = _get("/api/overview")
+        if isinstance(rmq, dict) and (rmq.get("rabbitmq_version") or rmq.get("cluster_name")):
+            harvested_sources.append("rabbitmq_overview")
+            if rmq.get("cluster_name"):
+                _add_unique(clues, {"clue_type": ClueType.INTERNAL_TOPOLOGY.value, "value": f"rabbitmq_cluster:{rmq['cluster_name']}"[:100]}, seen_clue)
+            if rmq.get("node"):
+                _add_unique(clues, {"clue_type": ClueType.INTERNAL_TOPOLOGY.value, "value": f"rabbitmq_node:{rmq['node']}"[:120]}, seen_clue)
 
     return {
         "harvested_sources": harvested_sources,

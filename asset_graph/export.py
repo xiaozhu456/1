@@ -116,7 +116,7 @@ def build_service_context_pack(
             "is_inferred": bool(ep.get("is_inferred", False)),
         })
     return {
-        "schema_version": "2.0",
+        "schema_version": "3.0",
         "liveness_tier": node.get("liveness_tier"),
         "baseline_mode": node.get("baseline_mode"),
         "block_layer": props.get("block_layer", "none"),
@@ -126,6 +126,7 @@ def build_service_context_pack(
         "side_tag": node.get("side_tag"),
         "auth_scheme": node.get("auth_scheme"),
         "is_shadow_candidate": bool(node.get("is_shadow_candidate", False)),
+        "tarpit_suspected": bool(props.get("tarpit_suspected", False)),
         "legacy_score": int(node.get("legacy_score") or 0),
         "priority_score": int(node.get("priority_score") or 0),
         "priority_reasons": list(node.get("priority_reasons") or []),
@@ -140,8 +141,12 @@ def build_service_context_pack(
         "sourcemap_first_party_sources": list(props.get("sourcemap_first_party_sources") or [])[:30],
         "sourcemap_comment_hints": list(props.get("sourcemap_comment_hints") or [])[:15],
         "sourcemap_blind_hit": bool(props.get("sourcemap_blind_hit", False)),
+        "js_secret_hints": list(props.get("js_secret_hints") or [])[:15],
         "b_side_feature_tags": list(props.get("b_side_feature_tags") or []),
         "console_harvest_sources": list(props.get("console_harvest_sources") or []),
+        "meta_clues": list(props.get("meta_clues") or [])[:20],
+        "verified_origins": list(props.get("verified_origins") or [])[:10],
+        "internetdb_vulns": list(props.get("vulns") or [])[:25],
         "version_coexistence": list(props.get("version_coexistence") or []),
         "version_status_map": dict(props.get("version_status_map") or {}),
         "version_auth_gap": bool(props.get("version_auth_gap", False)),
@@ -150,6 +155,7 @@ def build_service_context_pack(
         "env_pair_peers": sorted(set(env_peers or []))[:10],
         "owner_match_peers": sorted(set(owner_peers or []))[:10],
         "recent_js_diff": dict(recent_js_diff or {}),
+        "ai_analysis": dict(props.get("ai_analysis") or {}),
     }
 
 

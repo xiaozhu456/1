@@ -264,25 +264,62 @@ def build_correlations_and_scores(
                 )
                 owner_matches_added += 1
 
-    # 3. env_pair: non-prod paired with prod via shared cluster or non-high-fanout cert
-    pair_groups: list[tuple[str, list[str]]] = []
+    # 3. env_pair: non-prod paired with prod via shared cluster, non-high-fanout cert, OR hostname env-stem
+    import re as _re
+    _ENV_STRIP_RE = _re.compile(
+        r"(?:^|(?<=[.\-_]))(?:dev(?:elop(?:ment)?)?\d*|test(?:ing)?\d*|qa\d*|sit\d*|uat\d*|stag(?:e|ing)\d*|pre(?:prod)?\d*|rc\d*|gray\d*|grey\d*|canary\d*|beta\d*|alpha\d*|sandbox\d*|demo\d*|old\d*|bak\d*|legacy\d*|temp\d*|tmp\d*|archive\d*|internal\d*|intranet\d*|intra\d*)(?:$|(?=[.\-_]))",
+        _re.IGNORECASE,
+    )
+
+    def _env_stem_key(svc_node: dict[str, Any]) -> str:
+        from urllib.parse import urlsplit as _us
+        host = (_us(svc_node["canonical_key"]).hostname or "").lower().rstrip(".")
+        if not host or "." not in host:
+            return ""
+        parts = host.split(".")
+        if len(parts) < 3:
+            return ""
+        root = ".".join(parts[-2:])
+        sub = ".".join(parts[:-2])
+        cleaned = _ENV_STRIP_RE.sub("", sub)
+        cleaned = _re.sub(r"[.\-_]{2,}", ".", cleaned).strip(".-_")
+        if not cleaned:
+            return ""
+        return f"{cleaned}.{root}"
+
+    pair_groups: list[tuple[str, list[str], int]] = []
     for cid, cobj in clusters.items():
         if not cobj["is_generic_default"] and cobj["member_count"] >= 2:
             mids = [n["id"] for n in services if n["cluster_id"] == cid and _node_in_scope(n)]
             if len(mids) >= 2:
-                pair_groups.append((f"cluster:{cid}", mids))
+                pair_groups.append((f"cluster:{cid}", mids, 85))
     for cert_id, sids in cert_to_services.items():
         in_sids = [sid for sid in set(sids) if _node_in_scope(by_id.get(sid, {}))]
         if cert_id not in high_fanout_infra and len(in_sids) >= 2:
-            pair_groups.append((f"cert:{by_id[cert_id]['canonical_key'][:12]}", in_sids))
+            pair_groups.append((f"cert:{by_id[cert_id]['canonical_key'][:12]}", in_sids, 85))
+
+    stem_buckets: dict[str, list[str]] = defaultdict(list)
+    for n in services:
+        if not _node_in_scope(n):
+            continue
+        sk = _env_stem_key(n)
+        if sk:
+            stem_buckets[sk].append(n["id"])
+    for sk, sids in stem_buckets.items():
+        if 2 <= len(sids) <= 20:
+            pair_groups.append((f"name_stem:{sk}", sids, 70))
 
     env_paired_services: set[str] = set()
-    for reason_ref, group_ids in pair_groups:
+    seen_env_pairs: set[tuple[str, str]] = set()
+    for reason_ref, group_ids, conf in pair_groups:
         prods = [sid for sid in group_ids if _service_env(by_id[sid]) == "prod"]
-        non_prods = [sid for sid in group_ids if _service_env(by_id[sid]) in ("dev", "test", "uat", "pre", "gray", "legacy")]
+        non_prods = [sid for sid in group_ids if _service_env(by_id[sid]) in ("dev", "test", "uat", "pre", "gray", "legacy", "internal", "demo")]
         for np_id in non_prods:
             for p_id in prods:
-                store.upsert_edge(project, np_id, p_id, EdgeRel.ENV_PAIR, "correlate", reason_ref, confidence=85)
+                if (np_id, p_id) in seen_env_pairs:
+                    continue
+                seen_env_pairs.add((np_id, p_id))
+                store.upsert_edge(project, np_id, p_id, EdgeRel.ENV_PAIR, "correlate", reason_ref, confidence=conf)
                 env_paired_services.add(np_id)
                 env_paired_services.add(p_id)
                 env_pairs_added += 1
@@ -431,7 +468,7 @@ def build_correlations_and_scores(
 
     # Auth consistency outlier detection within SSO clusters or shared cert groups.
     outlier_svcs: set[str] = set()
-    for _reason_ref, group_ids in pair_groups:
+    for _reason_ref, group_ids, _conf in pair_groups:
         schemes = {sid: str(by_id[sid].get("auth_scheme") or AuthScheme.UNKNOWN.value) for sid in group_ids}
         if AuthScheme.SSO_REDIRECT.value in schemes.values():
             for sid, sch in schemes.items():
@@ -571,6 +608,29 @@ def build_correlations_and_scores(
         if is_shadow:
             score += 20
             reasons.append(f"shadow_asset({','.join(shadow_hits or props.get('shadow_sources') or ['derived'])})")
+
+        if props.get("cors_risk_hint") in ("wildcard_origin_with_credentials", "arbitrary_origin_reflected_with_credentials"):
+            score += 15
+            reasons.append(f"cors_risk({props['cors_risk_hint']})")
+
+        if props.get("js_secret_hints"):
+            score += 20
+            reasons.append(f"js_secret_hints({len(props['js_secret_hints'])})")
+
+        if props.get("verified_origins"):
+            score += 20
+            reasons.append(f"verified_origin({len(props['verified_origins'])})")
+
+        ai_obj = props.get("ai_analysis")
+        if isinstance(ai_obj, dict) and float(ai_obj.get("confidence") or 0) >= 0.75:
+            ai_boost = max(-5, min(20, int(ai_obj.get("suggested_boost") or 0)))
+            if ai_boost:
+                score += ai_boost
+                reasons.append(f"ai_triage_boost({ai_boost:+d})")
+
+        if props.get("tarpit_suspected"):
+            score -= 40
+            reasons.append("tarpit_suspected")
 
         ep_count = len(service_endpoints.get(nid, []))
         if ep_count >= 5:

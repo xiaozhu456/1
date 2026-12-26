@@ -48,6 +48,8 @@ celery_app.conf.update(
         "asset_graph.worker.cli_tool_task": {"queue": "io_probe"},
         "asset_graph.worker.origin_verify_task": {"queue": "io_probe"},
         "asset_graph.worker.console_harvest_task": {"queue": "io_probe"},
+        "asset_graph.worker.js_enrich_task": {"queue": "io_probe"},
+        "asset_graph.worker.sourcemap_harvest_task": {"queue": "io_probe"},
         "asset_graph.worker.free_intel_task": {"queue": "passive_api"},
         "asset_graph.worker.passive_expand_task": {"queue": "passive_api"},
         "asset_graph.worker.pivot_mapping_task": {"queue": "passive_api"},
@@ -293,6 +295,42 @@ def run_scan_task(run_id: str, project_id: str, mode: str = "incremental") -> di
                     auto_chained.append(f"pivot_expand({len(picked)})")
                 else:
                     rc.delete(f"ag:autopivot:{project_id}")
+
+        # 7) P2: Auto JS status backfill + jsluice AST extraction (12h cooldown, max 60 JS)
+        if bool(policy.get("auto_jsluice", True)) and rc.set(f"ag:autojsluice:{project_id}", "1", nx=True, ex=43200):
+            js_run = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
+            store.update_scan_run(js_run, status=ScanStatus.PENDING, stats={"source": "js_enrich"})
+            js_enrich_task.delay(js_run, project_id, 60)
+            auto_chained.append("js_enrich")
+
+        # 8) P2: Auto SourceMap first-party source & comment mining (24h cooldown, max 25 maps)
+        if bool(policy.get("auto_sourcemap", True)) and rc.set(f"ag:autosmap:{project_id}", "1", nx=True, ex=86400):
+            sm_cands = [
+                n for n in store.list_nodes(project_id, NodeKind.JS_ASSET)
+                if (n.get("props") or {}).get("sourcemap_url")
+            ]
+            if sm_cands:
+                sm_run = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
+                store.update_scan_run(sm_run, status=ScanStatus.PENDING, stats={"source": "sourcemap_harvest"})
+                sourcemap_harvest_task.delay(sm_run, project_id, 25)
+                auto_chained.append("sourcemap_harvest")
+            else:
+                rc.delete(f"ag:autosmap:{project_id}")
+
+        # 9) P2: Auto read-only console inventory harvest (24h cooldown, max 15 consoles)
+        if bool(policy.get("auto_console_harvest", True)) and rc.set(f"ag:autoconsole:{project_id}", "1", nx=True, ex=86400):
+            c_cats = {"ops_console", "monitoring_apm", "registry_config", "mq_console", "cicd", "api_gateway", "db_ui"}
+            has_console = any(
+                n.get("in_scope") and n.get("liveness_tier") in ("biz_alive", "auth_gated") and (n.get("asset_category") in c_cats)
+                for n in store.list_nodes(project_id, NodeKind.SERVICE)
+            )
+            if has_console:
+                ch_run = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
+                store.update_scan_run(ch_run, status=ScanStatus.PENDING, stats={"source": "console_harvest"})
+                console_harvest_task.delay(ch_run, project_id, 15)
+                auto_chained.append("console_harvest")
+            else:
+                rc.delete(f"ag:autoconsole:{project_id}")
     if auto_chained:
         res["auto_chained_cli"] = auto_chained
     return res
@@ -556,8 +594,24 @@ def multi_mapping_task(
         store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary=msg)
         return {"error": "no_enabled_plugins", "skipped": skipped}
 
+    _ENGINE_MIN_SPACING = {
+        "mapping_fofa": 3.0,
+        "mapping_shodan": 1.5,
+        "mapping_hunter": 2.0,
+        "mapping_quake": 2.0,
+    }
+
     def _run_one(src_row: dict[str, Any]) -> tuple[str, list[dict[str, Any]], str]:
+        import time as _time
         pk = src_row["plugin_key"]
+        spacing = _ENGINE_MIN_SPACING.get(pk, 2.0)
+        rc_rate = _redis_client()
+        lock_key = f"ag:rate:{pk}"
+        # Wait up to 12s for per-engine spacing slot to eliminate concurrent 429 bursts
+        for _ in range(24):
+            if rc_rate.set(lock_key, "1", nx=True, px=int(spacing * 1000)):
+                break
+            _time.sleep(0.5)
         try:
             rows = query_mapping_api(pk, queries[pk], credentials=src_row["credentials_json"], config=src_row["config_json"])
             return pk, rows, ""
@@ -958,25 +1012,48 @@ def cli_tool_task(
                 skip_cdn_ips=bool(opts.get("skip_cdn_ips", True)),
                 extra_cdn_ips=known_cdn_ips,
             )
-            new_svcs: list[str] = []
+            # Tarpit / WAF all-ports circuit breaker: avoid flooding nodes with 100s of fake open ports per host
+            _PRIORITY_WEB_PORTS = {80, 443, 8000, 8080, 8081, 8088, 8443, 8888, 9000, 9090, 9200, 9443, 3000, 5000, 5601, 15672, 22, 3306, 6379, 27017}
+            hits_by_host: dict[str, list[dict[str, Any]]] = {}
             for h in res["hits"]:
+                hits_by_host.setdefault(str(h.get("host") or h.get("ip") or ""), []).append(h)
+            tarpit_hosts: list[str] = []
+            filtered_hits: list[dict[str, Any]] = []
+            for hname, hlist in hits_by_host.items():
+                non_std = [x for x in hlist if int(x.get("port") or 0) not in (80, 443)]
+                if len(non_std) > 25:
+                    tarpit_hosts.append(hname)
+                    kept = [x for x in hlist if int(x.get("port") or 0) in _PRIORITY_WEB_PORTS]
+                    kept.sort(key=lambda x: int(x.get("port") or 0))
+                    for x in kept[:10]:
+                        x["_tarpit_suspected"] = True
+                    filtered_hits.extend(kept[:10])
+                else:
+                    filtered_hits.extend(hlist)
+
+            new_svcs: list[str] = []
+            for h in filtered_hits:
                 st = guard.classify_url(h["service_url"])
                 if st != ScopeStatus.IN_SCOPE:
                     continue
                 ip_id, _ = store.upsert_node(project_id, NodeKind.IP, h["ip"], scope_status=guard.classify_ip(h["ip"]), source="naabu", props_patch={"subnet_24": ip_subnet_24(h["ip"])})
-                svc_id, created = store.upsert_node(project_id, NodeKind.SERVICE, h["service_url"], scope_status=st, source="naabu", props_patch={"host": h["host"], "port": h["port"], "from_portscan": True})
+                spatch: dict[str, Any] = {"host": h["host"], "port": h["port"], "from_portscan": True}
+                if h.get("_tarpit_suspected"):
+                    spatch["tarpit_suspected"] = True
+                svc_id, created = store.upsert_node(project_id, NodeKind.SERVICE, h["service_url"], scope_status=st, source="naabu", props_patch=spatch)
                 store.upsert_edge(project_id, ip_id, svc_id, EdgeRel.SERVES, "naabu", f"naabu:{ports}")
                 if created:
                     added += 1
-                    new_svcs.append(h["service_url"])
+                    if not h.get("_tarpit_suspected"):
+                        new_svcs.append(h["service_url"])
             if auto_enqueue and new_svcs:
                 queued_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="import")
                 for svc_url in dict.fromkeys(new_svcs):
                     store.enqueue_frontier(project_id, queued_run_id, "service", svc_url, depth=0, priority=8, source_ref=f"naabu:{ports}", trigger_reason="naabu_auto_enqueue")
                 run_scan_task.delay(queued_run_id, project_id, "incremental")
             fpx_targets = list(dict.fromkeys(
-                f"{h['ip']}:{h['port']}" for h in res["hits"]
-                if int(h.get("port") or 0) not in (0, 80, 443)
+                f"{h['ip']}:{h['port']}" for h in filtered_hits
+                if int(h.get("port") or 0) not in (0, 80, 443) and not h.get("_tarpit_suspected")
             ))[:50]
             fpx_run_id: str | None = None
             if fpx_targets and bool((proj.get("policy_json") or {}).get("auto_cli_tools", True)):
@@ -985,7 +1062,7 @@ def cli_tool_task(
                 if detect_cli_tools().get("fingerprintx", {}).get("available") and _redis_client().set(f"ag:autofpx:{project_id}", "1", nx=True, ex=1800):
                     fpx_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
                     cli_tool_task.delay(fpx_run_id, project_id, "fingerprintx", ",".join(fpx_targets), {"udp": False, "timeout": 90, "from_auto_cli": True}, False)
-            stats = {"tool": "naabu", "ports": ports, "scanned_ips": res.get("scanned_ips", 0), "skipped_cdn_ips": res.get("skipped_cdn_ips", []), "hits": len(res["hits"]), "added": added, "queued_run_id": queued_run_id, "chained_fingerprintx_run_id": fpx_run_id}
+            stats = {"tool": "naabu", "ports": ports, "scanned_ips": res.get("scanned_ips", 0), "skipped_cdn_ips": res.get("skipped_cdn_ips", []), "raw_hits": len(res["hits"]), "hits": len(filtered_hits), "tarpit_hosts": tarpit_hosts, "added": added, "queued_run_id": queued_run_id, "chained_fingerprintx_run_id": fpx_run_id}
         elif tool == "katana":
             if target.strip():
                 seed_urls = [x.strip() for x in target.replace(",", "\n").splitlines() if x.strip()]
@@ -1908,8 +1985,10 @@ def console_harvest_task(run_id: str, project_id: str, max_services: int = 15) -
         techs = list(pr.get("tech") or [])
         if any(k in str(pr.get("csp_hint") or "").lower() for k in ("trellix",)):
             techs.append("trellix")
-        if any(k in n["canonical_key"].lower() for k in ("consul", "nacos", "grafana", "kibana", "swagger")):
-            techs.append(n["canonical_key"].lower())
+        low_url = n["canonical_key"].lower()
+        for kw in ("consul", "nacos", "grafana", "kibana", "swagger", "openapi", "knife4j", "rabbitmq", "jenkins", "harbor", "gitlab", "yapi", "apisix", "kong", "traefik", "druid", "prometheus", "eureka"):
+            if kw in low_url:
+                techs.append(kw)
         res = harvest_console_inventory(n["canonical_key"], techs, guard=guard, resolver=resolver)
         if res.get("total_items", 0) > 0:
             harvested += 1
@@ -1923,5 +2002,192 @@ def console_harvest_task(run_id: str, project_id: str, max_services: int = 15) -
                 },
             )
     stats = {"source": "console_harvest", "scanned": min(len(cands), max_services), "harvested": harvested, "total_items": total_items}
+    store.update_scan_run(run_id, status=ScanStatus.COMPLETED, finished_at=datetime.now(timezone.utc).isoformat(), stats=stats)
+    return stats
+
+
+@celery_app.task(name="asset_graph.worker.js_enrich_task")
+def js_enrich_task(run_id: str, project_id: str, max_js: int = 60) -> dict[str, Any]:
+    """P2: Backfill http_status on first-party JS assets and run `jsluice` AST urls/secrets extraction."""
+    import hashlib
+    from .guardrail import redact_secrets
+    from .models import normalize_endpoint_key
+    from .plugins.cli_scanners import detect_cli_tools, run_jsluice
+    from .probe import decode_body, fetch_http_pinned, make_dns_resolver
+
+    store = PGAssetStore(RAW_ROOT)
+    proj = store.get_project(project_id)
+    if not proj:
+        store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary="project not found")
+        return {"error": "project_not_found"}
+    store.update_scan_run(run_id, status=ScanStatus.RUNNING, started_at=datetime.now(timezone.utc).isoformat(), stats={"source": "js_enrich"})
+
+    guard = AssetScopeGuard(_scope_from_project(proj))
+    resolver = make_dns_resolver((proj.get("policy_json") or {}).get("doh_url"))
+    has_jsluice = bool(detect_cli_tools().get("jsluice", {}).get("available"))
+
+    all_js = [
+        n for n in store.list_nodes(project_id, NodeKind.JS_ASSET)
+        if n.get("in_scope") and not (n.get("props") or {}).get("http_status")
+    ]
+    all_js.sort(key=lambda n: (0 if (n.get("props") or {}).get("parent_service") else 1, n["canonical_key"]))
+
+    fetched = 0
+    ep_added = 0
+    secrets_found = 0
+    sm_detected = 0
+    import re as _re
+    _SMAP_RE = _re.compile(r"//#\s*sourceMappingURL=(\S+)", _re.IGNORECASE)
+
+    for jn in all_js[: max(1, min(int(max_js), 120))]:
+        url = jn["canonical_key"]
+        if guard.classify_url(url) != ScopeStatus.IN_SCOPE:
+            continue
+        resp = fetch_http_pinned(url, guard=guard, max_bytes=2 * 1024 * 1024, skip_binary=False, resolver=resolver)
+        if resp.error_kind != "ok" or resp.status is None:
+            continue
+        fetched += 1
+        jpatch: dict[str, Any] = {
+            "http_status": int(resp.status),
+            "body_len": len(resp.body),
+            "content_type": resp.content_type,
+        }
+        if resp.status == 200 and resp.body:
+            jpatch["sha256"] = hashlib.sha256(resp.body).hexdigest()[:16]
+            text = decode_body(resp.body, resp.content_type)
+            sm = _SMAP_RE.search(text[-4096:])
+            if sm:
+                from urllib.parse import urljoin
+                jpatch["sourcemap_url"] = urljoin(url, sm.group(1).strip())
+                sm_detected += 1
+            if has_jsluice and len(text) >= 32:
+                parent_svc = str((jn.get("props") or {}).get("parent_service") or "")
+                if not parent_svc:
+                    parent_svc, _, _, _ = normalize_service_url(url)
+                svc_node = store.get_node_by_key(project_id, NodeKind.SERVICE, parent_svc) if parent_svc else None
+                try:
+                    ures = run_jsluice(text, mode="urls", resolve_paths=parent_svc or "", timeout=20, max_results=120)
+                    for h in ures.get("hits") or []:
+                        raw_u = str(h.get("url") or "").strip()
+                        if not raw_u or not parent_svc:
+                            continue
+                        if raw_u.startswith(("http://", "https://")):
+                            if guard.classify_url(raw_u) != ScopeStatus.IN_SCOPE:
+                                continue
+                            h_svc, _, _, _ = normalize_service_url(raw_u)
+                            if h_svc != parent_svc:
+                                continue
+                        ekey, ptmpl, params = normalize_endpoint_key(parent_svc, raw_u, str(h.get("method") or "ANY"))
+                        eid, enew = store.upsert_node(
+                            project_id, NodeKind.ENDPOINT, ekey, scope_status=ScopeStatus.IN_SCOPE,
+                            source="jsluice", props_patch={"method": h.get("method", "ANY"), "path_template": ptmpl, "param_names": sorted(set(params + list(h.get("query_params") or [])))},
+                        )
+                        if svc_node:
+                            store.upsert_edge(project_id, svc_node["id"], eid, EdgeRel.EXPOSES_ENDPOINT, "jsluice", url[:80])
+                        if enew:
+                            ep_added += 1
+                    sres = run_jsluice(text, mode="secrets", timeout=20, max_results=20)
+                    shits = sres.get("hits") or []
+                    if shits and svc_node:
+                        clean_hints = [
+                            {"kind": str(x.get("kind") or "secret"), "severity": str(x.get("severity") or "medium"), "snippet": redact_secrets(str(x.get("snippet") or ""))[:140], "js": url[:120]}
+                            for x in shits[:10]
+                        ]
+                        cur_hints = list((svc_node.get("props") or {}).get("js_secret_hints") or [])
+                        seen_snips = {str(h.get("snippet") or "") for h in cur_hints}
+                        for ch in clean_hints:
+                            if ch["snippet"] not in seen_snips:
+                                cur_hints.append(ch)
+                                seen_snips.add(ch["snippet"])
+                                secrets_found += 1
+                        store.upsert_node(project_id, NodeKind.SERVICE, parent_svc, props_patch={"js_secret_hints": cur_hints[:20]})
+                except Exception:
+                    pass
+        store.upsert_node(project_id, NodeKind.JS_ASSET, url, props_patch=jpatch)
+    if ep_added or secrets_found or sm_detected:
+        recorrelate_task.delay(project_id)
+    stats = {"source": "js_enrich", "candidates": len(all_js), "fetched": fetched, "ep_added": ep_added, "secrets_found": secrets_found, "sourcemaps_found": sm_detected, "jsluice_enabled": has_jsluice}
+    store.update_scan_run(run_id, status=ScanStatus.COMPLETED, finished_at=datetime.now(timezone.utc).isoformat(), stats=stats)
+    return stats
+
+
+@celery_app.task(name="asset_graph.worker.sourcemap_harvest_task")
+def sourcemap_harvest_task(run_id: str, project_id: str, max_maps: int = 25) -> dict[str, Any]:
+    """P2: Parse discovered `.js.map` files to extract first-party sources & sensitive comment hints."""
+    import re as _re
+    from .guardrail import redact_secrets
+    from .probe import fetch_http_pinned, make_dns_resolver
+
+    store = PGAssetStore(RAW_ROOT)
+    proj = store.get_project(project_id)
+    if not proj:
+        store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary="project not found")
+        return {"error": "project_not_found"}
+    store.update_scan_run(run_id, status=ScanStatus.RUNNING, started_at=datetime.now(timezone.utc).isoformat(), stats={"source": "sourcemap_harvest"})
+
+    guard = AssetScopeGuard(_scope_from_project(proj))
+    resolver = make_dns_resolver((proj.get("policy_json") or {}).get("doh_url"))
+    _HINT_RE = _re.compile(r"(?://|/\*)\s*(TODO|FIXME|HACK|DEBUG|XXX|INTERNAL|BYPASS|SKIPAUTH)[^\n*]{0,120}", _re.IGNORECASE)
+    _NOISE_PREFIXES = ("node_modules/", "webpack/", "(webpack)", "vite/", "<anonymous>", "external ")
+
+    cands = [
+        n for n in store.list_nodes(project_id, NodeKind.JS_ASSET)
+        if (n.get("props") or {}).get("sourcemap_url") and not (n.get("props") or {}).get("sourcemap_parsed_at")
+    ]
+    parsed = 0
+    first_party_total = 0
+    hints_total = 0
+    for jn in cands[: max(1, min(int(max_maps), 50))]:
+        pr = jn.get("props") or {}
+        sm_url = str(pr.get("sourcemap_url") or "").strip()
+        if not sm_url or guard.classify_url(sm_url) != ScopeStatus.IN_SCOPE:
+            continue
+        resp = fetch_http_pinned(sm_url, guard=guard, max_bytes=4 * 1024 * 1024, skip_binary=False, resolver=resolver)
+        if resp.error_kind != "ok" or resp.status != 200 or not resp.body:
+            store.upsert_node(project_id, NodeKind.JS_ASSET, jn["canonical_key"], props_patch={"sourcemap_parsed_at": datetime.now(timezone.utc).isoformat(), "sourcemap_status": resp.status})
+            continue
+        try:
+            obj = json.loads(resp.body.decode("utf-8", errors="replace"))
+        except Exception:
+            store.upsert_node(project_id, NodeKind.JS_ASSET, jn["canonical_key"], props_patch={"sourcemap_parsed_at": datetime.now(timezone.utc).isoformat(), "sourcemap_status": "invalid_json"})
+            continue
+        if not isinstance(obj, dict) or not isinstance(obj.get("sources"), list):
+            continue
+        parsed += 1
+        fp_sources: list[str] = []
+        hints: list[str] = []
+        sources_content = obj.get("sourcesContent") if isinstance(obj.get("sourcesContent"), list) else []
+        for idx, sname in enumerate(obj["sources"][:500]):
+            s_str = str(sname or "").strip()
+            clean = s_str.replace("webpack:///", "").replace("webpack://", "").lstrip("./")
+            if not clean or any(clean.lower().startswith(pf) or "/node_modules/" in clean.lower() for pf in _NOISE_PREFIXES):
+                continue
+            if len(fp_sources) < 60:
+                fp_sources.append(clean[:140])
+            if idx < len(sources_content) and isinstance(sources_content[idx], str):
+                for m in _HINT_RE.finditer(sources_content[idx][:65536]):
+                    h_txt = redact_secrets(m.group(0).strip())[:140]
+                    if h_txt not in hints and len(hints) < 20:
+                        hints.append(h_txt)
+        first_party_total += len(fp_sources)
+        hints_total += len(hints)
+        store.upsert_node(
+            project_id, NodeKind.JS_ASSET, jn["canonical_key"],
+            props_patch={"sourcemap_parsed_at": datetime.now(timezone.utc).isoformat(), "sourcemap_status": 200, "sourcemap_first_party_sources": fp_sources[:30]},
+        )
+        parent_svc = str(pr.get("parent_service") or "")
+        if parent_svc and (fp_sources or hints):
+            svc_node = store.get_node_by_key(project_id, NodeKind.SERVICE, parent_svc)
+            if svc_node:
+                sp = svc_node.get("props") or {}
+                merged_fp = list(dict.fromkeys(list(sp.get("sourcemap_first_party_sources") or []) + fp_sources))[:60]
+                merged_hints = list(dict.fromkeys(list(sp.get("sourcemap_comment_hints") or []) + hints))[:30]
+                store.upsert_node(
+                    project_id, NodeKind.SERVICE, parent_svc,
+                    props_patch={"sourcemap_first_party_sources": merged_fp, "sourcemap_comment_hints": merged_hints},
+                )
+    if hints_total:
+        recorrelate_task.delay(project_id)
+    stats = {"source": "sourcemap_harvest", "candidates": len(cands), "parsed": parsed, "first_party_sources": first_party_total, "comment_hints": hints_total}
     store.update_scan_run(run_id, status=ScanStatus.COMPLETED, finished_at=datetime.now(timezone.utc).isoformat(), stats=stats)
     return stats

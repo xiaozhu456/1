@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 from ..models import normalize_domain
+from .free_intel import _ipv4_client
 
 
 def query_ct_crtsh(domain: str, *, timeout: float = 15.0, max_results: int = 200) -> list[dict[str, Any]]:
@@ -14,7 +15,7 @@ def query_ct_crtsh(domain: str, *, timeout: float = 15.0, max_results: int = 200
     if not base:
         return []
     url = "https://crt.sh/"
-    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+    with _ipv4_client(timeout) as client:
         resp = client.get(url, params={"q": f"%.{base}", "output": "json"}, headers={"User-Agent": "asset-graph/0.2"})
         resp.raise_for_status()
         data = resp.json()
@@ -57,7 +58,7 @@ def query_ct_certspotter(
     headers = {"User-Agent": "asset-graph/0.2"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+    with _ipv4_client(timeout) as client:
         resp = client.get(
             "https://api.certspotter.com/v1/issuances",
             params={"domain": base, "include_subdomains": "true", "expand": "dns_names"},

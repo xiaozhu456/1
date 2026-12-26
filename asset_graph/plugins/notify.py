@@ -1,9 +1,14 @@
-"""Webhook notification plugin with instant push, >50 burst coalescing, and quiet_hours_utc."""
+"""Webhook notification plugin with instant push, >50 burst coalescing, quiet_hours_utc,
+Feishu/DingTalk/WeCom formatting, and DNS-checked SSRF guard.
+"""
 
 from __future__ import annotations
 
+import ipaddress
+import socket
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -29,8 +34,68 @@ def in_quiet_hours_utc(quiet_hours_utc: str | None, now: datetime | None = None)
         return False
 
 
-def _post_webhook(url: str, payload: dict[str, Any], *, secret_header: dict[str, str] | None = None, timeout: float = 10.0) -> dict[str, Any]:
-    headers = {"Content-Type": "application/json", "User-Agent": "asset-graph/0.2"}
+def _is_forbidden_ip_obj(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return bool(
+        addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_unspecified
+        or addr.is_reserved
+        or str(addr) == "169.254.169.254"
+    )
+
+
+def _check_webhook_url_safe(url: str, *, resolve_dns: bool = True) -> None:
+    sp = urlsplit((url or "").strip())
+    if sp.scheme.lower() not in ("http", "https") or not sp.hostname:
+        raise ValueError("webhook URL must be http(s)://...")
+    host = sp.hostname.strip().lower().rstrip(".")
+    if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1", "169.254.169.254"):
+        raise ValueError(f"forbidden webhook host: {host}")
+    try:
+        addr = ipaddress.ip_address(host)
+        if _is_forbidden_ip_obj(addr):
+            raise ValueError(f"forbidden webhook IP: {host}")
+        return
+    except ValueError as exc:
+        if "forbidden" in str(exc):
+            raise
+    if resolve_dns:
+        try:
+            infos = socket.getaddrinfo(host, sp.port or (443 if sp.scheme.lower() == "https" else 80), proto=socket.IPPROTO_TCP)
+        except OSError:
+            # Let the HTTP client report transport error cleanly if unresolvable in offline tests
+            return
+        for info in infos:
+            ip_s = info[4][0]
+            try:
+                addr = ipaddress.ip_address(ip_s)
+            except ValueError:
+                continue
+            if _is_forbidden_ip_obj(addr):
+                raise ValueError(f"forbidden webhook resolved IP: {host} -> {ip_s}")
+
+
+def _format_platform_payload(url: str, title: str, text_body: str, fallback: dict[str, Any]) -> dict[str, Any]:
+    """Format payload for Feishu/Lark, DingTalk, WeCom, or generic Webhook receivers."""
+    low = (url or "").lower()
+    full_text = f"{title}\n{text_body}".strip()
+    if "open.feishu.cn" in low or "open.larksuite.com" in low:
+        return {"msg_type": "text", "content": {"text": full_text[:4000]}}
+    if "oapi.dingtalk.com" in low or "qyapi.weixin.qq.com" in low:
+        return {"msgtype": "text", "text": {"content": full_text[:4000]}}
+    return fallback
+
+
+def _post_webhook(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    secret_header: dict[str, str] | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    _check_webhook_url_safe(url)
+    headers = {"Content-Type": "application/json", "User-Agent": "asset-graph/0.3"}
     if secret_header:
         headers.update(secret_header)
     with httpx.Client(timeout=timeout, follow_redirects=False) as client:
@@ -55,28 +120,32 @@ def send_webhook_instant(
             ct = str(e.get("change_type") or "unknown")
             counts[ct] = counts.get(ct, 0) + 1
         top_lines = "\n".join(f"- `{k}`: {v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1]))
-        payload = {
+        title = f"[asset_graph] {project_name} 爆发汇总 ({len(events)} 条即时信号)"
+        generic_payload = {
             "msg_type": "text",
-            "title": f"[asset_graph] {project_name} 爆发汇总 ({len(events)} 条即时信号)",
+            "title": title,
             "project": project_name,
             "bucket": "instant_coalesced",
             "count": len(events),
             "summary": top_lines,
             "sample_events": events[:5],
         }
+        payload = _format_platform_payload(webhook_url, title, top_lines, generic_payload)
         _post_webhook(webhook_url, payload, secret_header=headers)
         return {"sent": 1, "coalesced": True, "event_count": len(events)}
 
     lines = "\n".join(f"- [{e.get('severity')}] {e.get('change_type')}: {e.get('summary')}" for e in events)
-    payload = {
+    title = f"[asset_graph] {project_name} 即时信号 ({len(events)})"
+    generic_payload = {
         "msg_type": "text",
-        "title": f"[asset_graph] {project_name} 即时信号 ({len(events)})",
+        "title": title,
         "project": project_name,
         "bucket": "instant",
         "count": len(events),
         "summary": lines,
         "events": events,
     }
+    payload = _format_platform_payload(webhook_url, title, lines, generic_payload)
     _post_webhook(webhook_url, payload, secret_header=headers)
     return {"sent": len(events), "coalesced": False, "event_count": len(events)}
 
@@ -99,36 +168,19 @@ def send_webhook_digest(
         ct = str(e.get("change_type") or "unknown")
         counts[ct] = counts.get(ct, 0) + 1
     body = "\n".join(f"- `{k}`: {v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1]))
-    payload = {
+    title = f"[asset_graph] {project_name} 每日巡检摘要 ({len(events)})"
+    generic_payload = {
         "msg_type": "text",
-        "title": f"[asset_graph] {project_name} 每日巡检摘要 ({len(events)})",
+        "title": title,
         "project": project_name,
         "bucket": "daily_digest",
         "count": len(events),
         "summary": body,
         "events": events[:30],
     }
+    payload = _format_platform_payload(webhook_url, title, body, generic_payload)
     _post_webhook(webhook_url, payload, secret_header=headers)
     return {"sent": len(events), "skipped_quiet": False}
-
-
-def _check_webhook_url_safe(url: str) -> None:
-    import ipaddress
-    from urllib.parse import urlsplit
-
-    sp = urlsplit((url or "").strip())
-    if sp.scheme.lower() not in ("http", "https") or not sp.hostname:
-        raise ValueError("webhook URL must be http(s)://...")
-    host = sp.hostname.strip().lower()
-    if host in ("localhost", "127.0.0.1", "0.0.0.0", "169.254.169.254"):
-        raise ValueError(f"forbidden webhook host: {host}")
-    try:
-        addr = ipaddress.ip_address(host)
-        if addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified:
-            raise ValueError(f"forbidden webhook IP: {host}")
-    except ValueError as exc:
-        if "forbidden" in str(exc):
-            raise
 
 
 def send_webhook_test(webhook_url: str, project_name: str = "global") -> dict[str, Any]:
@@ -136,11 +188,6 @@ def send_webhook_test(webhook_url: str, project_name: str = "global") -> dict[st
     url = (webhook_url or "").strip()
     _check_webhook_url_safe(url)
     msg = f"[asset_graph] 告警通道连通性测试（项目：{project_name}，时间：{datetime.now(timezone.utc).isoformat()}）"
-    low = url.lower()
-    if "open.feishu.cn" in low or "open.larksuite.com" in low:
-        payload: dict[str, Any] = {"msg_type": "text", "content": {"text": msg}}
-    elif "oapi.dingtalk.com" in low or "qyapi.weixin.qq.com" in low:
-        payload = {"msgtype": "text", "text": {"content": msg}}
-    else:
-        payload = {"msg_type": "text", "title": "[asset_graph] Webhook 测试", "project": project_name, "text": msg, "bucket": "test"}
+    generic_payload = {"msg_type": "text", "title": "[asset_graph] Webhook 测试", "project": project_name, "text": msg, "bucket": "test"}
+    payload = _format_platform_payload(url, "", msg, generic_payload)
     return _post_webhook(url, payload, timeout=10.0)
