@@ -287,6 +287,80 @@ class TestBlindLabAndLiveEval(unittest.TestCase):
         new = dict(old, tp=4, fn=0, case_results={"R1-vuln": "confirmed", "R1-safe": "negative"})
         self.assertTrue(compare_evals(old, new)["passed"])
 
+    def test_compare_skills_ab_reports_variance_flaky_and_gates(self) -> None:
+        from benchmarks.xss_eval import summarize_skill_ab
+
+        def _run(tp, fp, cases, uo=1000, errs=0, elapsed=10.0):
+            return {
+                "tp": tp,
+                "fp": fp,
+                "case_results": cases,
+                "case_expectations": {"A-vuln": "confirmed", "B-vuln": "confirmed", "C-vuln": "confirmed", "A-safe": "negative"},
+                "elapsed_seconds": elapsed,
+                "job_summary": {"cost": {"worker_uncached_in": uo, "worker_out": 0, "tool_errors": errs}},
+            }
+
+        # 1) B-vuln is flaky in old (not stable regression); C-vuln gained -> PASS!
+        old_runs = [
+            _run(2, 0, {"A-vuln": "confirmed", "B-vuln": "confirmed", "C-vuln": "negative", "A-safe": "negative"}, uo=1000),
+            _run(1, 0, {"A-vuln": "confirmed", "B-vuln": "negative", "C-vuln": "negative", "A-safe": "negative"}, uo=1000),
+        ]
+        new_runs = [
+            _run(2, 0, {"A-vuln": "confirmed", "B-vuln": "negative", "C-vuln": "confirmed", "A-safe": "negative"}, uo=1050),
+            _run(2, 0, {"A-vuln": "confirmed", "B-vuln": "negative", "C-vuln": "confirmed", "A-safe": "negative"}, uo=1050),
+        ]
+        rep = summarize_skill_ab(old_runs, new_runs)
+        self.assertTrue(rep["passed"], rep)
+        self.assertEqual(rep["flaky_case_ids"], ["B-vuln"])
+        self.assertEqual(rep["stable_old_tp_lost"], [])
+        self.assertEqual(rep["old"]["tp_mean"], 1.5)
+        self.assertEqual(rep["new"]["tp_mean"], 2.0)
+
+        # 2) Stable regression (A-vuln confirmed in all old, lost in all new) -> FAIL
+        bad_reg = [
+            _run(2, 0, {"A-vuln": "negative", "B-vuln": "confirmed", "C-vuln": "confirmed", "A-safe": "negative"}, uo=1000),
+            _run(2, 0, {"A-vuln": "negative", "B-vuln": "confirmed", "C-vuln": "confirmed", "A-safe": "negative"}, uo=1000),
+        ]
+        rep_reg = summarize_skill_ab(old_runs, bad_reg)
+        self.assertFalse(rep_reg["passed"])
+        self.assertIn("stable_old_tp_lost>0", rep_reg["reasons"])
+
+        # 3) New FP -> FAIL
+        bad_fp = [
+            _run(2, 1, {"A-vuln": "confirmed", "B-vuln": "negative", "C-vuln": "confirmed", "A-safe": "confirmed"}, uo=1000),
+            _run(2, 0, {"A-vuln": "confirmed", "B-vuln": "negative", "C-vuln": "confirmed", "A-safe": "negative"}, uo=1000),
+        ]
+        self.assertIn("new_fp_total>old_fp_total", summarize_skill_ab(old_runs, bad_fp)["reasons"])
+
+        # 4) Unexplained >25% uncached token bloat -> FAIL
+        bad_tok = [
+            _run(2, 0, {"A-vuln": "confirmed", "B-vuln": "negative", "C-vuln": "confirmed", "A-safe": "negative"}, uo=1400),
+            _run(2, 0, {"A-vuln": "confirmed", "B-vuln": "negative", "C-vuln": "confirmed", "A-safe": "negative"}, uo=1400),
+        ]
+        rep_tok = summarize_skill_ab(old_runs, bad_tok)
+        self.assertFalse(rep_tok["passed"])
+        self.assertTrue(any("uncached_out_delta_pct" in r for r in rep_tok["reasons"]))
+
+        # 5) CLI --compare-skills invokes run_live_eval repeats times per skill
+        calls: list[str] = []
+
+        def _fake_live(split, **kw):
+            calls.append(str(kw["skill_path"]))
+            is_new = "new" in str(kw["skill_path"])
+            return _run(
+                2 if is_new else 1,
+                0,
+                {"A-vuln": "confirmed", "B-vuln": "confirmed" if is_new else "negative", "C-vuln": "negative", "A-safe": "negative"},
+                uo=1000,
+            )
+
+        buf = io.StringIO()
+        with patch("benchmarks.xss_eval.run_live_eval", side_effect=_fake_live), contextlib.redirect_stdout(buf):
+            rc = main(["--compare-skills", "old.md", "new.md", "--repeats", "2", "--split", "regression"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, ["old.md", "old.md", "new.md", "new.md"])
+        self.assertTrue(json.loads(buf.getvalue())["passed"])
+
 
 if __name__ == "__main__":
     unittest.main()
