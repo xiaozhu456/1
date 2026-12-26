@@ -26,6 +26,7 @@ from .extract import (
     parse_sourcemap_sources,
 )
 from .plugins.console_harvester import harvest_console_inventory
+from .plugins.meta_harvester import extract_header_clues, harvest_meta_files
 from .guardrail import AssetScopeGuard
 from .ingest import load_seeds
 from .models import (
@@ -145,7 +146,7 @@ class AssetGraphRunner:
         blacklist_entries: list[tuple[str, str, str]] | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         write_exports: bool = True,
-        probe_concurrency: int = 6,
+        probe_concurrency: int = 10,
     ) -> None:
         self.config = config
         self.out_dir = Path(out_dir)
@@ -955,6 +956,89 @@ class AssetGraphRunner:
                 if is_oa:
                     break
 
+        # 8. M1: Passive header clues + low-impact meta files (CSP/CORS/robots/sitemap/.well-known, 24h cached)
+        if (
+            bool(self.config.policy_json.get("auto_meta_harvest", True))
+            and baseline_mode not in (BaselineMode.UNIFORM_403, BaselineMode.HARD_LOCK_ALL)
+            and cls["liveness_tier"] in (LivenessTier.BIZ_ALIVE, LivenessTier.AUTH_GATED)
+            and not cls.get("wildcard_folded")
+        ):
+            self._harvest_meta(run_id, svc_id, svc_key, root_resp.headers, f"obs:{root_obs_id}", depth)
+
+    def _harvest_meta(
+        self,
+        run_id: str,
+        svc_id: str,
+        svc_key: str,
+        headers: dict[str, str],
+        ev_ref: str,
+        depth: int,
+    ) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        project = self.config.project
+        existing = self.store.get_node_by_key(project, NodeKind.SERVICE, svc_key)
+        ex_props = (existing or {}).get("props") or {}
+        meta_clues: list[dict[str, str]] = []
+
+        # Passive headers (0 extra requests, always run)
+        hc = extract_header_clues(headers, svc_key)
+        for c in hc["clues"]:
+            meta_clues.append(c)
+        for dom in hc["domains"]:
+            self._enqueue_clue_host(run_id, svc_id, dom, EdgeRel.REFERENCES, "meta_header", ev_ref, depth, trigger_reason="meta_csp_header")
+        for pth in hc["paths"]:
+            ekey, norm_tmpl, params = normalize_endpoint_key(svc_key, pth, "GET")
+            eid, _ = self.store.upsert_node(
+                project, NodeKind.ENDPOINT, ekey, scope_status=ScopeStatus.IN_SCOPE, source="meta_header",
+                discovered_from_id=svc_id, expansion_depth=depth + 1,
+                props_patch={"method": "GET", "path_template": norm_tmpl, "param_names": params},
+            )
+            self.store.upsert_edge(project, svc_id, eid, EdgeRel.EXPOSES_ENDPOINT, "meta_header", ev_ref)
+
+        # Active meta files (<=5 GETs, cached for 24h via meta_harvested_at)
+        last_raw = str(ex_props.get("meta_harvested_at") or "").strip()
+        need_active = True
+        if last_raw:
+            try:
+                if datetime.fromisoformat(last_raw.replace("Z", "+00:00")) >= datetime.now(timezone.utc) - timedelta(hours=24):
+                    need_active = False
+            except ValueError:
+                pass
+        patch: dict[str, Any] = {}
+        if need_active:
+            mh = harvest_meta_files(svc_key, self.guard, resolver=self.resolver, max_requests=5)
+            patch["meta_harvested_at"] = datetime.now(timezone.utc).isoformat()
+            if mh["fetched_paths"]:
+                patch["meta_fetched_paths"] = mh["fetched_paths"]
+            if mh["sso_issuer"]:
+                self._add_clue(svc_id, ClueType.SSO_SUBSYSTEM, mh["sso_issuer"], ev_ref, depth)
+            for em in mh["emails"]:
+                self._add_clue(svc_id, ClueType.OWNER_EMAIL, em, ev_ref, depth)
+            for c in mh["clues"]:
+                meta_clues.append(c)
+            for dom in mh["domains"]:
+                self._enqueue_clue_host(run_id, svc_id, dom, EdgeRel.REFERENCES, "meta_harvest", ev_ref, depth, trigger_reason="meta_file_expand")
+            for pth in mh["paths"]:
+                ekey, norm_tmpl, params = normalize_endpoint_key(svc_key, pth, "GET")
+                eid, _ = self.store.upsert_node(
+                    project, NodeKind.ENDPOINT, ekey, scope_status=ScopeStatus.IN_SCOPE, source="meta_harvest",
+                    discovered_from_id=svc_id, expansion_depth=depth + 1,
+                    props_patch={"method": "GET", "path_template": norm_tmpl, "param_names": params},
+                )
+                self.store.upsert_edge(project, svc_id, eid, EdgeRel.EXPOSES_ENDPOINT, "meta_harvest", ev_ref)
+        if meta_clues:
+            merged_clues: list[dict[str, str]] = list(ex_props.get("meta_clues") or [])
+            seen_mc = {(x.get("source"), x.get("kind"), x.get("value")) for x in merged_clues if isinstance(x, dict)}
+            for c in meta_clues:
+                k = (c.get("source"), c.get("kind"), c.get("value"))
+                if k not in seen_mc and len(merged_clues) < 80:
+                    seen_mc.add(k)
+                    merged_clues.append(c)
+            patch["meta_clues"] = merged_clues
+        if patch:
+            self.store.upsert_node(project, NodeKind.SERVICE, svc_key, props_patch=patch)
+
     def _enqueue_js(self, run_id: str, svc_id: str, svc_key: str, raw_js_url: str, ev_ref: str, depth: int, *, is_chunk: bool) -> None:
         js_url = normalize_js_url(raw_js_url)
         if not js_url:
@@ -992,6 +1076,11 @@ class AssetGraphRunner:
             status=resp.status, error_kind=resp.error_kind, latency_ms=resp.latency_ms,
             body_len=len(resp.body), raw_sha256=sha,
         )
+        if resp.status is not None or resp.error_kind != "ok":
+            self.store.upsert_node(
+                project, NodeKind.JS_ASSET, js_url, source="extract_js",
+                props_patch={"http_status": resp.status, "error_kind": resp.error_kind, "size_bytes": len(resp.body)},
+            )
         if resp.error_kind != "ok" or resp.status != 200 or not resp.body:
             return
 
@@ -1142,6 +1231,8 @@ class AssetGraphRunner:
         self.store.upsert_node(
             project, NodeKind.JS_ASSET, js_url, source="extract_js",
             props_patch={
+                "http_status": resp.status,
+                "error_kind": resp.error_kind,
                 "content_sha256": sha,
                 "size_bytes": len(resp.body),
                 "sourcemap_url": clues.sourcemap_ref or sm_url_used,

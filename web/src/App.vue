@@ -35,7 +35,9 @@ const navItems = [
 
 async function loadProjects() {
   projects.value = await api.listProjects()
-  if (projects.value.length > 0 && !projects.value.some((p) => p.id === currentProjectId.value)) {
+  if (projects.value.length === 0) {
+    currentProjectId.value = ''
+  } else if (!projects.value.some((p) => p.id === currentProjectId.value)) {
     currentProjectId.value = projects.value[0].id
   }
 }

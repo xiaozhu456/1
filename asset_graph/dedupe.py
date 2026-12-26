@@ -383,6 +383,7 @@ def cluster_services(
                 sig_buckets.setdefault((stype, sval), []).append(nid)
 
     # 1. Exact weighted dimensions (favicon_mmh3=100, error_page_hash=85, skeleton_hash=75, header_sig+custom/meta).
+    cluster_bulk: list[tuple[str, str | None, bool]] = []
     for (stype, sval), members in sig_buckets.items():
         if len(members) >= 2:
             for i in range(len(members)):
@@ -477,7 +478,7 @@ def cluster_services(
 
         for nid in members:
             is_rep = nid == rep_id
-            store.update_node_cluster(nid, cid, is_rep)
+            cluster_bulk.append((nid, cid, is_rep))
             if not is_rep:
                 store.upsert_edge(
                     project,
@@ -489,6 +490,12 @@ def cluster_services(
                     confidence=90,
                     meta={"sig_type": stype, "sig_value": sval, "match_reasons": reasons},
                 )
+
+    if hasattr(store, "bulk_update_node_clusters"):
+        store.bulk_update_node_clusters(cluster_bulk)
+    else:
+        for cnid, ccid, cis_rep in cluster_bulk:
+            store.update_node_cluster(cnid, ccid, cis_rep)
 
     return {
         "clusters": biz_cluster_count,

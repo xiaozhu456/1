@@ -222,6 +222,7 @@ export const PLUGIN_LABEL: Record<string, string> = {
   mapping_quake: 'Quake 360',
   mapping_shodan: 'Shodan 测绘',
   webhook_generic: 'Webhook 消息告警',
+  llm_triage: 'LLM 智能深挖（OpenAI 兼容）',
 }
 
 export const IMPORT_FMT_OPTIONS = [

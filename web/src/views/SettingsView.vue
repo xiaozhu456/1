@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 import { PLUGIN_LABEL, SIG_TYPE_LABEL, SUPPRESSION_ACTION_LABEL, lbl } from '../labels'
 
@@ -24,6 +24,12 @@ const portsText = ref('')
 const userAgentText = ref('')
 const dohUrlText = ref('')
 const autoCliTools = ref(true)
+const autoFreeIntel = ref(true)
+const autoMultiMapping = ref(true)
+const autoAiTriage = ref(true)
+const autoMetaHarvest = ref(true)
+const autoOriginVerify = ref(true)
+const autoPivotExpand = ref(false)
 
 async function loadAll() {
   const [srcs, sups, bls, rl] = await Promise.all([
@@ -47,6 +53,12 @@ async function loadAll() {
     userAgentText.value = proj.value?.policy_json?.user_agent || ''
     dohUrlText.value = proj.value?.policy_json?.doh_url || ''
     autoCliTools.value = proj.value?.policy_json?.auto_cli_tools !== false
+    autoFreeIntel.value = proj.value?.policy_json?.auto_free_intel !== false
+    autoMultiMapping.value = proj.value?.policy_json?.auto_multi_mapping !== false
+    autoAiTriage.value = proj.value?.policy_json?.auto_ai_triage !== false
+    autoMetaHarvest.value = proj.value?.policy_json?.auto_meta_harvest !== false
+    autoOriginVerify.value = proj.value?.policy_json?.auto_origin_verify !== false
+    autoPivotExpand.value = Boolean(proj.value?.policy_json?.auto_pivot_expand)
   }
 }
 
@@ -90,6 +102,12 @@ async function saveProject() {
   if (dohUrlText.value.trim()) nextPolicy.doh_url = dohUrlText.value.trim()
   else delete nextPolicy.doh_url
   nextPolicy.auto_cli_tools = autoCliTools.value
+  nextPolicy.auto_free_intel = autoFreeIntel.value
+  nextPolicy.auto_multi_mapping = autoMultiMapping.value
+  nextPolicy.auto_ai_triage = autoAiTriage.value
+  nextPolicy.auto_meta_harvest = autoMetaHarvest.value
+  nextPolicy.auto_origin_verify = autoOriginVerify.value
+  nextPolicy.auto_pivot_expand = autoPivotExpand.value
   await api.updateProject(proj.value.id, {
     allowed_hosts: proj.value.allowed_hosts,
     denied_hosts: proj.value.denied_hosts,
@@ -202,8 +220,81 @@ async function delBl(id: string) {
   loadAll()
 }
 
+const llmModels = ref<Array<{ id: string; owned_by: string; context_length: number | null }>>([])
+const llmModelsLoading = ref(false)
+const llmTesting = ref(false)
+const llmModelSearch = ref('')
+
+const filteredLlmModels = computed(() => {
+  const kw = llmModelSearch.value.trim().toLowerCase()
+  if (!kw) return llmModels.value
+  return llmModels.value.filter((m) => m.id.toLowerCase().includes(kw) || (m.owned_by || '').toLowerCase().includes(kw))
+})
+
+async function fetchLlmModelsList(s: any) {
+  llmModelsLoading.value = true
+  try {
+    const res = await api.fetchLlmModels({
+      api_base: s.config_json?.api_base || s.config_json?.base_url || '',
+      api_key: s.credentials_json?.api_key || '',
+    })
+    llmModels.value = res.models || []
+    if (!s.config_json) s.config_json = {}
+    if (!s.config_json.model && llmModels.value.length > 0) {
+      s.config_json.model = llmModels.value[0].id
+    }
+    ElMessage.success(`已获取 ${llmModels.value.length} 个可用模型`)
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '获取模型列表失败，请检查接口地址与 API Key')
+  } finally {
+    llmModelsLoading.value = false
+  }
+}
+
+async function testLlmConn(s: any) {
+  llmTesting.value = true
+  try {
+    const res = await api.testLlmConnection({
+      api_base: s.config_json?.api_base || s.config_json?.base_url || '',
+      api_key: s.credentials_json?.api_key || '',
+      model: s.config_json?.model || '',
+    })
+    ElMessage.success(`连接成功：${res.model}（${res.latency_ms} ms）`)
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '模型连接检测失败')
+  } finally {
+    llmTesting.value = false
+  }
+}
+
+function fmtCtx(n: number | null) {
+  if (!n) return ''
+  return n >= 1000 ? `${Math.round(n / 1000)}K context` : `${n} context`
+}
+
+async function deleteCurrentProject() {
+  if (!proj.value || !props.projectId) return
+  try {
+    await ElMessageBox.confirm(
+      `确定永久删除项目「${proj.value.name}」及其全部节点、边、扫描批次、变更事件和规则？此操作不可撤销！`,
+      '危险操作：删除项目',
+      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' },
+    )
+  } catch {
+    return
+  }
+  await api.deleteProject(props.projectId)
+  ElMessage.success(`已删除项目「${proj.value.name}」`)
+  proj.value = null
+  emit('projects-changed')
+}
+
+function usesQuota(key: string) {
+  return ['ct_crtsh', 'ct_certspotter', 'pdns_generic', 'mapping_fofa', 'mapping_hunter', 'mapping_quake', 'mapping_shodan'].includes(key)
+}
+
 function isKeyPlugin(key: string) {
-  return ['mapping_fofa', 'mapping_hunter', 'mapping_quake', 'mapping_shodan', 'ct_certspotter', 'pdns_generic', 'otx_pdns', 'urlscan_free'].includes(key)
+  return ['mapping_fofa', 'mapping_hunter', 'mapping_quake', 'mapping_shodan', 'ct_certspotter', 'pdns_generic', 'otx_pdns', 'urlscan_free', 'llm_triage'].includes(key)
 }
 </script>
 
@@ -259,6 +350,7 @@ function isKeyPlugin(key: string) {
               <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap">
                 <el-button size="small" @click="applyCronPreset('0 2 * * *')">每天凌晨 2 点 (UTC)</el-button>
                 <el-button size="small" @click="applyCronPreset('0 */12 * * *')">每 12 小时</el-button>
+                <el-button size="small" @click="applyCronPreset('0 */6 * * *')">每 6 小时</el-button>
                 <el-button size="small" @click="applyCronPreset('')">仅手动触发</el-button>
               </div>
             </div>
@@ -288,12 +380,41 @@ function isKeyPlugin(key: string) {
           </el-form-item>
           <el-form-item label="自动联动 Go 工具链">
             <el-switch v-model="autoCliTools" />
-            <span style="margin-left:10px;font-size:12px;color:#64748b">开启后：导入通配域名自动调 subfinder；扫描完成后自动调 naabu（24 管控端口）+ katana（深度 2）并重算关联（含 10 分钟防循环冷却锁）</span>
+            <span style="margin-left:10px;font-size:12px;color:#64748b">开启后：导入通配域名自动调 subfinder；扫描完成后自动调 naabu（24 管控端口）+ katana（深度 2）并重算关联（1 小时冷却锁）</span>
+          </el-form-item>
+          <el-form-item label="自动联动免费情报源">
+            <el-switch v-model="autoFreeIntel" />
+            <span style="margin-left:10px;font-size:12px;color:#64748b">扫描完成后自动跑 URLScan + InternetDB（2 小时冷却）；otx_pdns 仅在启用且填 Key 后自动跑（6 小时冷却）；搜索引擎语法仅本地生成，不抓搜索页</span>
+          </el-form-item>
+          <el-form-item label="自动多引擎测绘扩面">
+            <el-switch v-model="autoMultiMapping" />
+            <span style="margin-left:10px;font-size:12px;color:#64748b">扫描完成后并发调用已启用且有 Key 的测绘引擎（FOFA/Shodan/Hunter/Quake），仅查主根域（24 小时冷却，每引擎每天 1 次配额）</span>
+          </el-form-item>
+          <el-form-item label="自动 LLM 智能深挖">
+            <el-switch v-model="autoAiTriage" />
+            <span style="margin-left:10px;font-size:12px;color:#64748b">扫描完成后在 llm_triage 已启用且有 Key 时自动分析 Top 10 未深挖高分服务（6 小时冷却，自动跳过已有 LLM 结果的节点）</span>
+          </el-form-item>
+          <el-form-item label="自动元文件与头抽取">
+            <el-switch v-model="autoMetaHarvest" />
+            <span style="margin-left:10px;font-size:12px;color:#64748b">被动提取 CSP/CORS/Link，并对存活站点轻探 robots/sitemap/.well-known（上限 5 请求，24 小时缓存）</span>
+          </el-form-item>
+          <el-form-item label="自动源站直连校验">
+            <el-switch v-model="autoOriginVerify" />
+            <span style="margin-left:10px;font-size:12px;color:#64748b">对历史解析与同证非 CDN IP 发起只读 Host+SNI 直连核验（12 小时冷却，命中发高危信号）</span>
+          </el-form-item>
+          <el-form-item label="自动二轮指纹横向">
+            <el-switch v-model="autoPivotExpand" />
+            <span style="margin-left:10px;font-size:12px;color:#64748b">默认关闭防烧配额；可在「导入资产与任务 → 高区分度指纹推荐」里手动点选反查</span>
           </el-form-item>
           <el-form-item>
             <el-button type="primary" @click="saveProject">保存项目配置</el-button>
+            <el-button size="default" style="margin-left:8px" @click="api.testWebhook().then(() => ElMessage.success('Webhook 测试消息已发送')).catch((e: any) => ElMessage.error(e?.response?.data?.detail || 'Webhook 测试失败'))">测试 Webhook 告警</el-button>
             <el-button @click="applyDefaultNoiseTemplates">一键导入默认降噪模板</el-button>
             <el-button plain @click="runRecorrelateNow">立即重算聚类关联</el-button>
+          </el-form-item>
+          <el-form-item label="危险操作">
+            <el-button type="danger" plain @click="deleteCurrentProject">删除当前项目</el-button>
+            <span style="margin-left:10px;font-size:12px;color:#94a3b8">级联删除该项目下全部资产节点、关系边、扫描记录与降噪规则（不可恢复）</span>
           </el-form-item>
         </el-form>
         <el-empty v-else description="请先在顶部选择或创建一个项目" :image-size="60" />
@@ -311,8 +432,10 @@ function isKeyPlugin(key: string) {
               <div style="font-weight:700;min-width:165px">{{ lbl(PLUGIN_LABEL, s.plugin_key) }}</div>
               <span class="mono" style="color:#64748b">{{ s.plugin_key }}</span>
               <div style="margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span style="font-size:12px;color:#64748b">今日配额 {{ s.used_today }} /</span>
-                <el-input-number v-model="s.daily_quota" size="small" :min="0" style="width:95px" />
+                <template v-if="usesQuota(s.plugin_key)">
+                  <span style="font-size:12px;color:#64748b">今日配额 {{ s.used_today }} /</span>
+                  <el-input-number v-model="s.daily_quota" size="small" :min="0" style="width:95px" />
+                </template>
                 <el-button size="small" type="primary" @click="saveSource(s)">保存</el-button>
                 <el-button v-if="s.plugin_key === 'webhook_generic'" size="small" type="warning" plain @click="testWh">发送测试告警</el-button>
                 <el-button size="small" link @click="showRawJson[s.plugin_key] = !showRawJson[s.plugin_key]">
@@ -355,14 +478,62 @@ function isKeyPlugin(key: string) {
                   @update:model-value="(v: string) => setField(s.credentials_json, 'api_key', v)"
                 />
               </div>
+              <div v-if="s.plugin_key === 'llm_triage'" style="display:flex;align-items:center;gap:6px;min-width:340px;flex:1.5;flex-wrap:wrap">
+                <span style="font-size:12px;color:#475569;white-space:nowrap">模型名称</span>
+                <el-select
+                  :model-value="s.config_json?.model || ''"
+                  size="small"
+                  filterable
+                  allow-create
+                  default-first-option
+                  placeholder="点击「刷新列表」自动获取，或手动输入"
+                  style="flex:1;min-width:210px"
+                  @update:model-value="(v: string) => setField(s.config_json, 'model', v)"
+                >
+                  <el-option v-for="m in llmModels" :key="m.id" :label="m.id" :value="m.id">
+                    <div style="display:flex;justify-content:space-between;gap:10px;align-items:center">
+                      <span class="mono" style="font-size:12px">{{ m.id }}</span>
+                      <span style="font-size:11px;color:#94a3b8">{{ [fmtCtx(m.context_length), m.owned_by].filter(Boolean).join(' · ') }}</span>
+                    </div>
+                  </el-option>
+                </el-select>
+                <el-button size="small" :loading="llmModelsLoading" @click="fetchLlmModelsList(s)">刷新列表</el-button>
+                <el-button size="small" type="success" plain :loading="llmTesting" @click="testLlmConn(s)">检测</el-button>
+              </div>
               <div style="display:flex;align-items:center;gap:6px;min-width:260px;flex:1.4">
                 <span style="font-size:12px;color:#475569;white-space:nowrap">接口地址</span>
                 <el-input
-                  :model-value="s.config_json?.base_url || ''"
+                  :model-value="s.config_json?.api_base || s.config_json?.base_url || ''"
                   size="small"
-                  placeholder="留空则使用官方默认接口"
-                  @update:model-value="(v: string) => setField(s.config_json, 'base_url', v)"
+                  :placeholder="s.plugin_key === 'llm_triage' ? '如 https://api.openai.com/v1 或 DeepSeek 兼容地址' : '留空则使用官方默认接口'"
+                  @update:model-value="(v: string) => setField(s.config_json, s.plugin_key === 'llm_triage' ? 'api_base' : 'base_url', v)"
                 />
+              </div>
+            </div>
+
+            <div v-if="s.plugin_key === 'llm_triage' && llmModels.length" style="margin-top:10px;border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+                <el-input v-model="llmModelSearch" size="small" clearable placeholder="搜索模型..." style="max-width:260px" />
+                <span style="font-size:12px;color:#64748b">共 {{ filteredLlmModels.length }} / {{ llmModels.length }} 个模型（点击即设为当前模型，记得点「保存」）</span>
+              </div>
+              <div style="max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
+                <div
+                  v-for="m in filteredLlmModels"
+                  :key="m.id"
+                  @click="setField(s.config_json, 'model', m.id)"
+                  style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;border-radius:6px;cursor:pointer;background:#fff;border:1px solid"
+                  :style="{ borderColor: s.config_json?.model === m.id ? '#2563eb' : '#e2e8f0' }"
+                >
+                  <div>
+                    <div class="mono" style="font-size:12px;font-weight:600;color:#0f172a">{{ m.id }}</div>
+                    <div v-if="m.context_length || m.owned_by" style="font-size:11px;color:#64748b">
+                      {{ [fmtCtx(m.context_length), m.owned_by].filter(Boolean).join(' · ') }}
+                    </div>
+                  </div>
+                  <el-tag size="small" :type="s.config_json?.model === m.id ? 'primary' : 'info'">
+                    {{ s.config_json?.model === m.id ? '已选中' : '选用' }}
+                  </el-tag>
+                </div>
               </div>
             </div>
 

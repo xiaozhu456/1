@@ -268,12 +268,13 @@ def build_correlations_and_scores(
     pair_groups: list[tuple[str, list[str]]] = []
     for cid, cobj in clusters.items():
         if not cobj["is_generic_default"] and cobj["member_count"] >= 2:
-            mids = [n["id"] for n in services if n["cluster_id"] == cid]
+            mids = [n["id"] for n in services if n["cluster_id"] == cid and _node_in_scope(n)]
             if len(mids) >= 2:
                 pair_groups.append((f"cluster:{cid}", mids))
     for cert_id, sids in cert_to_services.items():
-        if cert_id not in high_fanout_infra and len(set(sids)) >= 2:
-            pair_groups.append((f"cert:{by_id[cert_id]['canonical_key'][:12]}", list(set(sids))))
+        in_sids = [sid for sid in set(sids) if _node_in_scope(by_id.get(sid, {}))]
+        if cert_id not in high_fanout_infra and len(in_sids) >= 2:
+            pair_groups.append((f"cert:{by_id[cert_id]['canonical_key'][:12]}", in_sids))
 
     env_paired_services: set[str] = set()
     for reason_ref, group_ids in pair_groups:
@@ -313,8 +314,8 @@ def build_correlations_and_scores(
                 pfx = "/" + "/".join(segs[:2]) if len(segs) >= 2 and segs[0].lower() in ("api", "v1", "v2", "v3") else "/" + segs[0]
                 prefix_groups[pfx].append(ep)
         prefixes = sorted(prefix_groups.keys())
-        if prefixes:
-            pp = dict(s["props"].get("proxy_profile") or {})
+        pp = dict(s["props"].get("proxy_profile") or {})
+        if prefixes or pp.get("route_prefixes"):
             pp["route_prefixes"] = prefixes[:20]
             store.upsert_node(project, NodeKind.SERVICE, s["canonical_key"], props_patch={"proxy_profile": pp})
         if len(prefixes) >= 2:
@@ -443,6 +444,8 @@ def build_correlations_and_scores(
 
     # 7. Shadow asset detection & orphan live service & pivot_queries & unified priority scoring (Section 4)
     seed_set = seed_keys or set()
+    pivot_bulk: list[tuple[str, dict[str, Any]]] = []
+    priority_bulk: list[tuple[str, int, list[str]]] = []
     for n in services:
         nid = n["id"]
         props = n["props"]
@@ -459,7 +462,7 @@ def build_correlations_and_scores(
             or svc_cat in _NON_BUSINESS_CATS
             or (svc_port_num > 0 and svc_port_num not in (80, 443))
         )
-        is_shadow = bool(n.get("is_shadow_candidate"))
+        is_shadow = False
         shadow_qualifies = (
             (bool(strong_shadow_hits) and not is_nav_linked)
             or (bool(shadow_hits) and is_unusual_surface)
@@ -481,6 +484,12 @@ def build_correlations_and_scores(
                     f"Shadow asset discovered via {', '.join(eff_shadow_sources)}: {n['canonical_key']}",
                     {"shadow_sources": eff_shadow_sources},
                 )
+        elif n.get("is_shadow_candidate"):
+            store.upsert_node(
+                project, NodeKind.SERVICE, n["canonical_key"],
+                is_shadow_candidate=False,
+                props_patch={"shadow_sources": []},
+            )
 
         # Orphan live service legacy bonus (+20)
         legacy_score = int(n.get("legacy_score") or 0)
@@ -496,7 +505,7 @@ def build_correlations_and_scores(
 
         # Pivot queries auto-generation (FOFA / Hunter / Quake / Shodan)
         pivots = _build_pivot_queries(n, store, svc_to_certs.get(nid, ()))
-        store.upsert_node(project, NodeKind.SERVICE, n["canonical_key"], props_patch={"pivot_queries": pivots})
+        pivot_bulk.append((nid, {"pivot_queries": pivots}))
 
         # Section 4 unified priority scoring formula
         score = 0
@@ -514,6 +523,10 @@ def build_correlations_and_scores(
                 or (not err_reason and svc_port in (80, 443))
             )
         )
+        if not _node_in_scope(n) or err_reason == "blocked_scope":
+            priority_bulk.append((nid, -30, ["out_of_scope_clue"]))
+            continue
+
         if cat in _NON_BUSINESS_CATS and not (is_transport_err_only and cat == AssetCategory.UNKNOWN_EDGE.value):
             score += 35
             reasons.append(f"console_or_edge({cat})")
@@ -604,7 +617,20 @@ def build_correlations_and_scores(
             score -= 20
             reasons.append("non_rep_same_cluster")
 
-        store.update_node_priority(nid, score, reasons)
+        priority_bulk.append((nid, score, reasons))
+
+    if hasattr(store, "bulk_patch_node_props"):
+        store.bulk_patch_node_props(pivot_bulk)
+    else:
+        by_nid_key = {x["id"]: x["canonical_key"] for x in services}
+        for pnid, ppatch in pivot_bulk:
+            store.upsert_node(project, NodeKind.SERVICE, by_nid_key[pnid], props_patch=ppatch)
+
+    if hasattr(store, "bulk_update_node_priorities"):
+        store.bulk_update_node_priorities(priority_bulk)
+    else:
+        for pnid, pscore, preasons in priority_bulk:
+            store.update_node_priority(pnid, pscore, preasons)
 
     return {
         "env_pairs": env_pairs_added,
@@ -661,6 +687,12 @@ def compute_seed_fanout(store: SQLiteAssetStore, project: str, seed_ids: list[st
         elif n["kind"] == NodeKind.ENDPOINT.value:
             bucket["new_endpoints"] += 1
     return stats
+
+
+def _node_in_scope(node: dict[str, Any]) -> bool:
+    if "in_scope" in node:
+        return bool(node["in_scope"])
+    return str(node.get("scope_status") or "") == ScopeStatus.IN_SCOPE.value
 
 
 def _service_env(node: dict[str, Any]) -> str:

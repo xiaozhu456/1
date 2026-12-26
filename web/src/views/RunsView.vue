@@ -15,6 +15,8 @@ const props = defineProps<{ projectId: string }>()
 const emit = defineEmits<{ (e: 'go-settings'): void }>()
 
 const runs = ref<any[]>([])
+const scanStatus = ref<any>(null)
+let statusPollTimer: number | null = null
 const importFmt = ref('auto')
 const importText = ref('')
 const autoRun = ref(true)
@@ -23,7 +25,7 @@ const passivePlugin = ref('ct_crtsh')
 const passiveAutoEnqueue = ref(false)
 
 const cliTools = ref<Record<string, { available: boolean; path: string }>>({})
-const cliTool = ref<'subfinder' | 'naabu' | 'katana'>('subfinder')
+const cliTool = ref<'subfinder' | 'naabu' | 'katana' | 'httpx' | 'fingerprintx' | 'gau' | 'udp'>('subfinder')
 const cliTarget = ref('')
 const cliPorts = ref('top-100')
 const cliDepth = ref(2)
@@ -41,6 +43,13 @@ const mapIntent = ref<'domain' | 'cert' | 'favicon' | 'title' | 'ip' | 'raw'>('d
 const mapValue = ref('')
 const mapAutoEnqueue = ref(false)
 const mapEngines = ref<Array<{ plugin_key: string; enabled: boolean; has_key: boolean; daily_quota: number; used_today: number; query: string }>>([])
+const pivotCandidates = ref<Array<{ intent_type: string; value: string; source_url: string; reason: string; score: number; queries: Record<string, string> }>>([])
+
+const aiStatus = ref<{ configured: boolean; source: string; api_base: string; model: string }>({ configured: false, source: 'offline', api_base: '', model: '' })
+const aiTopN = ref(10)
+const aiRunning = ref(false)
+const aiResults = ref<any[]>([])
+let aiPollTimer: number | null = null
 
 const sseLogs = ref<string[]>([])
 const activeRunId = ref('')
@@ -53,13 +62,115 @@ const currentFmtTip = computed(
   () => IMPORT_FMT_OPTIONS.find((o) => o.value === importFmt.value)?.tip || '',
 )
 
+function stopStatusPoll() {
+  if (statusPollTimer) {
+    window.clearInterval(statusPollTimer)
+    statusPollTimer = null
+  }
+}
+
+function ensureStatusPoll(active: boolean) {
+  if (active && !statusPollTimer) {
+    statusPollTimer = window.setInterval(async () => {
+      if (!props.projectId) return
+      try {
+        const [st, rs] = await Promise.all([
+          api.getScanStatus(props.projectId),
+          api.listRuns(props.projectId),
+        ])
+        scanStatus.value = st
+        runs.value = rs
+        if (st?.is_idle) {
+          stopStatusPoll()
+          api.getAiTriageResults(props.projectId, 30).then((res) => { aiResults.value = res }).catch(() => {})
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 5000)
+  } else if (!active) {
+    stopStatusPoll()
+  }
+}
+
+const RUN_TASK_LABELS: Record<string, string> = {
+  subfinder: 'subfinder 子域',
+  naabu: 'naabu 端口',
+  katana: 'katana 爬虫',
+  httpx: 'httpx 指纹',
+  fingerprintx: 'fingerprintx 协议',
+  gau: 'gau 历史URL',
+  udp: 'UDP 探测',
+  urlscan: 'URLScan 情报',
+  internetdb: 'InternetDB 情报',
+  otx_pdns: 'OTX PDNS',
+  ai_triage: 'LLM 深挖',
+  origin_verify: '源站直连校验',
+  console_harvest: '管控台二次抽取',
+  multi_mapping: '多引擎测绘',
+}
+
+function runTaskLabel(row: any): string {
+  const st = row?.stats || {}
+  if (st.tool) return RUN_TASK_LABELS[st.tool] || String(st.tool)
+  if (st.source) return RUN_TASK_LABELS[st.source] || String(st.source)
+  if (st.intent_type) return '多引擎测绘'
+  if (st.plugin) return `测绘·${st.plugin}`
+  return '主扫描'
+}
+
+function runSummary(row: any): string {
+  const st = row?.stats || {}
+  const parts: string[] = []
+  if (st.source === 'origin_verify') {
+    if (st.checked !== undefined) parts.push(`校验 ${st.checked}/${st.candidates || 0}`)
+    if (st.verified !== undefined) parts.push(`确认 ${st.verified}`)
+    if (st.probable) parts.push(`疑似 ${st.probable}`)
+  } else if (st.source === 'console_harvest') {
+    if (st.harvested !== undefined) parts.push(`抽取 ${st.harvested}/${st.scanned || 0}`)
+    if (st.total_items !== undefined) parts.push(`清单 ${st.total_items}`)
+  } else if (st.source === 'ai_triage') {
+    if (st.analyzed !== undefined) parts.push(`分析 ${st.analyzed} 条`)
+    if (st.modes && typeof st.modes === 'object') {
+      const ms = Object.entries(st.modes).map(([k, v]) => `${k}:${v}`).join('/')
+      if (ms) parts.push(ms)
+    }
+  } else if (st.intent_type) {
+    if (st.unique_hits !== undefined) parts.push(`命中 ${st.unique_hits}`)
+    if (st.added !== undefined) parts.push(`新增 ${st.added}`)
+  } else if (st.tool || st.source) {
+    if (st.hits !== undefined) parts.push(`命中 ${st.hits}`)
+    if (st.enriched_ips !== undefined) parts.push(`丰富 ${st.enriched_ips}/${st.queried_ips || 0} IP`)
+    if (st.added !== undefined) parts.push(`新增 ${st.added}`)
+    if (st.hist_edges !== undefined) parts.push(`历史边 ${st.hist_edges}`)
+  } else {
+    if (st.processed_frontier !== undefined) parts.push(`探测 ${st.processed_frontier}`)
+    if (st.requests_used !== undefined || row.requests_used) parts.push(`请求 ${st.requests_used ?? row.requests_used}`)
+    if (st.clusters !== undefined) parts.push(`簇 ${st.clusters}`)
+    if (st.shadow_assets) parts.push(`影子 ${st.shadow_assets}`)
+  }
+  if (row.error_summary) parts.push(`异常: ${String(row.error_summary).slice(0, 60)}`)
+  return parts.join(' · ') || '-'
+}
+
+function fmtTime(val: string | null | undefined): string {
+  if (!val) return '-'
+  const d = new Date(val)
+  if (Number.isNaN(d.getTime())) return String(val)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
 async function refresh() {
   if (!props.projectId) return
-  const [r, t, dk] = await Promise.all([
+  const [st, r, t, dk] = await Promise.all([
+    api.getScanStatus(props.projectId).catch(() => null),
     api.listRuns(props.projectId),
     api.listTools().catch(() => ({})),
     api.getDorks(props.projectId, dorkDomain.value.trim() || undefined).catch(() => ({ domains: [], items: [] })),
   ])
+  scanStatus.value = st
+  ensureStatusPoll(Boolean(st && !st.is_idle))
   runs.value = r
   cliTools.value = t
   dorkDomains.value = dk.domains || []
@@ -67,6 +178,13 @@ async function refresh() {
   if (!mapValue.value && dorkDomains.value[0]) mapValue.value = dorkDomains.value[0]
   const mq = await api.previewMappingQueries(props.projectId, mapIntent.value, mapValue.value.trim()).catch(() => ({ engines: [] }))
   mapEngines.value = mq.engines || []
+  const [ais, air] = await Promise.all([
+    api.getAiTriageStatus().catch(() => ({ configured: false, source: 'offline', api_base: '', model: '' })),
+    api.getAiTriageResults(props.projectId, 30).catch(() => []),
+  ])
+  aiStatus.value = ais
+  api.listPivotCandidates(props.projectId, 10).then((pc) => { pivotCandidates.value = pc?.items || [] }).catch(() => {})
+  aiResults.value = air
 }
 
 async function runTool() {
@@ -102,6 +220,39 @@ async function loadMappingPreview() {
   mapEngines.value = mq.engines || []
 }
 
+async function runOriginVerify() {
+  if (!props.projectId) return
+  try {
+    const res = await api.triggerOriginVerify(props.projectId)
+    ElMessage.success(`已发起源站 Host+SNI 直连校验（批次 ${res.run_id?.slice(0, 8)}）`)
+    refresh()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '发起源站校验失败')
+  }
+}
+
+async function runConsoleHarvest() {
+  if (!props.projectId) return
+  try {
+    const res = await api.triggerConsoleHarvest(props.projectId)
+    ElMessage.success(`已发起管控台只读二次抽取（批次 ${res.run_id?.slice(0, 8)}）`)
+    refresh()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '发起管控台抽取失败')
+  }
+}
+
+async function runSinglePivot(item: { intent_type: string; value: string }) {
+  if (!props.projectId) return
+  try {
+    const res = await api.runPivotCandidates(props.projectId, [{ intent_type: item.intent_type, value: item.value }], mapPlugins.value.length ? mapPlugins.value : undefined)
+    ElMessage.success(`已入队二轮横向测绘（${res.queued} 项），结果默认落入「同证/旁站边缘」`)
+    refresh()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '二轮横向测绘失败')
+  }
+}
+
 async function expandMappingMulti() {
   if (!mapValue.value.trim()) {
     ElMessage.warning('请输入根域名、证书主体、Favicon Hash 或 IP')
@@ -116,6 +267,37 @@ async function expandMappingMulti() {
   ElMessage.success(`已派发多引擎测绘扩面任务（${res.run_id.slice(0, 8)}）`)
   refresh()
   if (res.run_id) connectSSE(res.run_id)
+}
+
+async function refreshAiResults() {
+  const [ais, air] = await Promise.all([
+    api.getAiTriageStatus().catch(() => aiStatus.value),
+    api.getAiTriageResults(props.projectId, 30).catch(() => []),
+  ])
+  aiStatus.value = ais
+  aiResults.value = air
+}
+
+async function runAiTriageJob() {
+  aiRunning.value = true
+  try {
+    await api.runAiTriage(props.projectId, aiTopN.value)
+    ElMessage.success(`已派发 LLM 深挖任务（Top ${aiTopN.value} 存活代表节点）`)
+    if (aiPollTimer) window.clearInterval(aiPollTimer)
+    let ticks = 0
+    aiPollTimer = window.setInterval(async () => {
+      ticks += 1
+      await refreshAiResults()
+      if (ticks >= 10) {
+        if (aiPollTimer) window.clearInterval(aiPollTimer)
+        aiPollTimer = null
+        aiRunning.value = false
+      }
+    }, 3000)
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '派发 LLM 深挖失败')
+    aiRunning.value = false
+  }
 }
 
 async function loadDorks() {
@@ -237,11 +419,44 @@ async function cancel(runId: string) {
 
 onBeforeUnmount(() => {
   if (es) es.close()
+  if (aiPollTimer) window.clearInterval(aiPollTimer)
+  stopStatusPoll()
 })
 </script>
 
 <template>
   <div>
+    <div
+      v-if="scanStatus"
+      class="card"
+      :style="{
+        marginBottom: '14px',
+        padding: '12px 16px',
+        borderLeft: scanStatus.state === 'running' ? '4px solid #d97706' : scanStatus.state === 'queued' ? '4px solid #2563eb' : '4px solid #16a34a',
+        background: scanStatus.state === 'running' ? '#fffbeb' : scanStatus.state === 'queued' ? '#eff6ff' : '#f0fdf4',
+      }"
+    >
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <el-tag :type="scanStatus.state === 'running' ? 'warning' : scanStatus.state === 'queued' ? 'primary' : 'success'" effect="dark" size="small">
+          {{ scanStatus.state === 'running' ? '扫描进行中' : scanStatus.state === 'queued' ? '排队等待中' : '全部完成（空闲）' }}
+        </el-tag>
+        <span style="font-size:12px;color:#334155">
+          运行中 <b>{{ scanStatus.runs?.running || 0 }}</b> ·
+          待执行 <b>{{ scanStatus.runs?.pending || 0 }}</b> ·
+          活跃待探测 <b>{{ (scanStatus.frontier?.pending || 0) + (scanStatus.frontier?.running || 0) }}</b> ·
+          LLM 深挖 <b>{{ scanStatus.ai_coverage?.analyzed_llm || 0 }}/{{ scanStatus.ai_coverage?.representative_alive || 0 }}</b>
+        </span>
+        <span style="font-size:12px;color:#64748b">
+          全局队列 io:{{ scanStatus.queues?.io_probe || 0 }} / passive:{{ scanStatus.queues?.passive_api || 0 }} / cpu:{{ scanStatus.queues?.cpu_parse || 0 }}
+        </span>
+        <span style="font-size:12px;color:#64748b;margin-left:auto">
+          最近完成：{{ fmtTime(scanStatus.last_finished_at) }}
+          <span v-if="!scanStatus.is_idle" style="color:#b45309;margin-left:6px">（每 5s 自动刷新）</span>
+        </span>
+        <el-button size="small" @click="refresh">立即刷新</el-button>
+      </div>
+    </div>
+
     <div class="two-col-grid">
       <div class="card" style="margin-bottom:0">
         <div class="card-head">
@@ -312,22 +527,26 @@ onBeforeUnmount(() => {
           <div class="card-sub">默认已开启自动联动（通配导入→subfinder；扫描完成→naabu 补端口 + katana 爬 JS）；也可在下方手动触发，严格遵守范围、QPS 与 SSRF 保护</div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <el-tag v-for="name in ['subfinder', 'naabu', 'katana']" :key="name" size="small" :type="cliTools[name]?.available ? 'success' : 'info'">
+          <el-tag v-for="name in ['subfinder', 'naabu', 'katana', 'httpx', 'fingerprintx', 'gau', 'jsluice']" :key="name" size="small" :type="cliTools[name]?.available ? 'success' : 'info'">
             {{ name }}：{{ cliTools[name]?.available ? '已就绪' : '未安装' }}
           </el-tag>
         </div>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
-        <el-select v-model="cliTool" size="small" style="width:168px">
+        <el-select v-model="cliTool" size="small" style="width:205px">
           <el-option label="subfinder（子域）" value="subfinder" />
           <el-option label="naabu（端口）" value="naabu" />
           <el-option label="katana（爬虫）" value="katana" />
+          <el-option label="httpx（指纹/Favicon）" value="httpx" />
+          <el-option label="fingerprintx（协议）" value="fingerprintx" />
+          <el-option label="gau（历史 URL）" value="gau" />
+          <el-option label="udp（SNMP/mDNS）" value="udp" />
         </el-select>
         <el-input
           v-model="cliTarget"
           size="small"
           style="width:260px"
-          :placeholder="cliTool === 'subfinder' ? '根域名，如 connecteam.com' : cliTool === 'naabu' ? '留空自动扫项目内域名/IP（逗号分隔）' : '留空自动爬项目存活 URL（逗号分隔）'"
+          :placeholder="cliTool === 'subfinder' || cliTool === 'gau' ? '根域名，如 connecteam.com' : cliTool === 'naabu' || cliTool === 'fingerprintx' || cliTool === 'udp' ? '留空自动取项目内域名/IP' : '留空自动取项目存活 URL'"
         />
         <el-select v-if="cliTool === 'naabu'" v-model="cliPorts" size="small" style="width:205px">
           <el-option label="Top 100 端口" value="top-100" />
@@ -337,7 +556,7 @@ onBeforeUnmount(() => {
         </el-select>
         <el-input-number v-if="cliTool === 'katana'" v-model="cliDepth" size="small" :min="1" :max="3" style="width:95px" />
         <el-checkbox v-if="cliTool !== 'katana'" v-model="cliAutoEnqueue" size="small">新发现自动入队</el-checkbox>
-        <el-button size="small" type="primary" :disabled="!cliTools[cliTool]?.available" @click="runTool">立即执行</el-button>
+        <el-button size="small" type="primary" :disabled="cliTool !== 'udp' && !cliTools[cliTool]?.available" @click="runTool">立即执行</el-button>
       </div>
     </div>
 
@@ -432,6 +651,83 @@ onBeforeUnmount(() => {
           <div class="mono" style="color:#0f172a;margin-top:2px;word-break:break-all">{{ e.query }}</div>
         </div>
       </div>
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <el-button size="small" type="warning" plain @click="runOriginVerify">源站 Host+SNI 直连校验（M2）</el-button>
+        <el-button size="small" type="success" plain @click="runConsoleHarvest">管控台只读二次抽取（M4）</el-button>
+        <span style="font-size:12px;color:#64748b">下方推荐去噪后的高区分度指纹，点击反查跳出主域名（默认落「同证/旁站边缘」）</span>
+      </div>
+      <div v-if="pivotCandidates.length" style="margin-top:10px">
+        <el-table :data="pivotCandidates" size="small" border max-height="220">
+          <el-table-column prop="intent_type" label="维度" width="85" />
+          <el-table-column prop="reason" label="高区分度指纹" min-width="200" class-name="mono" show-overflow-tooltip />
+          <el-table-column prop="source_url" label="来源服务" min-width="200" class-name="mono" show-overflow-tooltip />
+          <el-table-column prop="score" label="推荐分" width="75" />
+          <el-table-column label="操作" width="95">
+            <template #default="{ row }">
+              <el-button size="small" link type="primary" @click="runSinglePivot(row)">横向反查</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title"><span class="step-badge">AI</span>LLM 智能深挖（自动研判简报）</div>
+          <div class="card-sub">对高分存活代表节点汇总基线、拦截层、JS 白名单、SourceMap 线索、多版本落差与关联图谱（脱敏后）输出结构化定性与下一步核查建议</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <el-tag size="small" :type="aiStatus.configured ? 'success' : 'warning'">
+            {{ aiStatus.configured ? `LLM 已就绪：${aiStatus.model}` : '离线启发式模式（免 Key）' }}
+          </el-tag>
+          <el-button link type="primary" size="small" @click="emit('go-settings')">配置 LLM Key</el-button>
+        </div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:10px">
+        <span style="font-size:12px;color:#475569">分析高分代表节点 Top</span>
+        <el-input-number v-model="aiTopN" size="small" :min="1" :max="30" style="width:95px" />
+        <el-button size="small" type="primary" :loading="aiRunning" @click="runAiTriageJob">开始 LLM 深挖</el-button>
+        <el-button size="small" @click="refreshAiResults">刷新结果</el-button>
+        <span style="font-size:12px;color:#94a3b8">未配 API Key 时自动走离线规则简报；配置 OpenAI/DeepSeek 兼容地址后自动切换真 LLM</span>
+      </div>
+      <el-table v-if="aiResults.length" :data="aiResults" size="small" max-height="360" stripe>
+        <el-table-column type="expand">
+          <template #default="{ row }">
+            <div style="padding:8px 14px;font-size:12px;line-height:1.6">
+              <div><strong>鉴权判断：</strong>{{ row.ai_analysis.auth_assessment }}</div>
+              <div v-if="(row.ai_analysis.attack_surface_notes || []).length" style="margin-top:6px">
+                <strong>关键观察：</strong>
+                <ul style="margin:2px 0 0 18px;padding:0">
+                  <li v-for="(n, i) in row.ai_analysis.attack_surface_notes" :key="i">{{ n }}</li>
+                </ul>
+              </div>
+              <div v-if="(row.ai_analysis.next_checks || []).length" style="margin-top:6px">
+                <strong>建议下一步：</strong>
+                <ul style="margin:2px 0 0 18px;padding:0">
+                  <li v-for="(c, i) in row.ai_analysis.next_checks" :key="i">{{ c }}</li>
+                </ul>
+              </div>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="url" label="资产 URL" min-width="220" class-name="mono" show-overflow-tooltip />
+        <el-table-column prop="priority_score" label="分" width="60" />
+        <el-table-column label="模式" width="105">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.ai_analysis.mode === 'llm' ? 'success' : 'info'">
+              {{ row.ai_analysis.mode === 'llm' ? 'LLM' : '启发式' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="一句话定性" min-width="280" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.ai_analysis.summary }}</template>
+        </el-table-column>
+        <el-table-column label="分析时间" width="170">
+          <template #default="{ row }">{{ (row.ai_analysis.analyzed_at || '').replace('T', ' ').slice(0, 19) }}</template>
+        </el-table-column>
+      </el-table>
+      <div v-else style="font-size:12px;color:#94a3b8">当前项目暂无 AI 研判结果，点击「开始 LLM 深挖」立即生成。</div>
     </div>
 
     <div class="card">
@@ -453,13 +749,14 @@ onBeforeUnmount(() => {
         <el-table-column label="批次编号" width="120" class-name="mono">
           <template #default="{ row }">{{ row.id.slice(0, 12) }}</template>
         </el-table-column>
-        <el-table-column label="触发方式" width="110">
-          <template #default="{ row }">{{ lbl(TRIGGER_LABEL, row.trigger_type) }}</template>
+        <el-table-column label="任务类型" width="135">
+          <template #default="{ row }">
+            <el-tag size="small" effect="plain" :type="row.stats?.source === 'ai_triage' ? 'success' : row.stats?.tool ? 'primary' : row.stats?.intent_type ? 'warning' : 'info'">
+              {{ runTaskLabel(row) }}
+            </el-tag>
+          </template>
         </el-table-column>
-        <el-table-column label="执行模式" width="125">
-          <template #default="{ row }">{{ lbl(RUN_MODE_LABEL, row.mode) }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="100">
+        <el-table-column label="状态" width="95">
           <template #default="{ row }">
             <el-tag
               size="small"
@@ -469,8 +766,19 @@ onBeforeUnmount(() => {
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="requests_used" label="请求数" width="80" />
-        <el-table-column prop="created_at" label="创建时间" width="180" />
+        <el-table-column label="结果摘要" min-width="200">
+          <template #default="{ row }">
+            <span style="font-size:12px;color:#334155">{{ runSummary(row) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="触发/模式" width="145">
+          <template #default="{ row }">
+            <span style="font-size:12px;color:#64748b">{{ lbl(TRIGGER_LABEL, row.trigger_type) }} · {{ lbl(RUN_MODE_LABEL, row.mode) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="创建时间" width="155">
+          <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
+        </el-table-column>
         <el-table-column label="操作" min-width="200">
           <template #default="{ row }">
             <el-button size="small" link type="primary" @click="connectSSE(row.id)">查看实时日志</el-button>

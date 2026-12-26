@@ -44,6 +44,12 @@ export const api = {
   listNodes: (pid: string, params: Record<string, any>) => http.get(`/projects/${pid}/nodes`, { params }).then((r) => r.data),
   getNode: (nid: string) => http.get(`/nodes/${nid}`).then((r) => r.data),
   patchNode: (nid: string, patch: any) => http.patch(`/nodes/${nid}`, patch).then((r) => r.data),
+  promoteEdgeNodes: (pid: string, node_ids: string[], run_scan = true) => http.post(`/projects/${pid}/edge/promote`, { node_ids, run_scan }).then((r) => r.data),
+  triggerOriginVerify: (pid: string, domain?: string) => http.post(`/projects/${pid}/origin/verify`, null, { params: domain ? { domain } : undefined }).then((r) => r.data),
+  listPivotCandidates: (pid: string, limit = 12) => http.get(`/projects/${pid}/pivot/candidates`, { params: { limit } }).then((r) => r.data),
+  runPivotCandidates: (pid: string, candidates: Array<{ intent_type: string; value: string }>, plugins?: string[]) => http.post(`/projects/${pid}/pivot/run`, { candidates, plugins }).then((r) => r.data),
+  triggerConsoleHarvest: (pid: string) => http.post(`/projects/${pid}/console/harvest`).then((r) => r.data),
+  reprobeUnknown: (pid: string) => http.post(`/projects/${pid}/reprobe-unknown`).then((r) => r.data),
   getJsDiff: (nid: string) => http.get(`/nodes/${nid}/js-diff`).then((r) => r.data),
   pivotNode: (nid: string, plugin_key: string, query: string) => http.post(`/nodes/${nid}/pivot`, { plugin_key, query }).then((r) => r.data),
 
@@ -59,6 +65,7 @@ export const api = {
   ackChange: (cid: number) => http.post(`/changes/${cid}/ack`).then((r) => r.data),
   overlaps: () => http.get('/overlaps').then((r) => r.data),
 
+  getScanStatus: (pid: string) => http.get(`/projects/${pid}/scan-status`).then((r) => r.data),
   listRuns: (pid: string) => http.get(`/projects/${pid}/runs`).then((r) => r.data),
   triggerRun: (pid: string, payload: any) => http.post(`/projects/${pid}/runs`, payload).then((r) => r.data),
   getRun: (rid: string) => http.get(`/runs/${rid}`).then((r) => r.data),
@@ -91,6 +98,11 @@ export const api = {
   runFreeIntel: (pid: string, payload: any) => http.post(`/projects/${pid}/free-intel/run`, payload).then((r) => r.data),
   previewMappingQueries: (pid: string, intent_type: string, value: string) => http.get(`/projects/${pid}/mapping/queries`, { params: { intent_type, value } }).then((r) => r.data),
   expandMapping: (pid: string, payload: any) => http.post(`/projects/${pid}/mapping/expand`, payload).then((r) => r.data),
+  getAiTriageStatus: () => http.get('/ai-triage/status').then((r) => r.data),
+  fetchLlmModels: (payload: { api_base?: string; api_key?: string }) => http.post('/ai-triage/models', payload).then((r) => r.data),
+  testLlmConnection: (payload: { api_base?: string; api_key?: string; model?: string }) => http.post('/ai-triage/test', payload).then((r) => r.data),
+  getAiTriageResults: (pid: string, limit = 30) => http.get(`/projects/${pid}/ai-triage/results`, { params: { limit } }).then((r) => r.data),
+  runAiTriage: (pid: string, top_n = 10, node_id?: string) => http.post(`/projects/${pid}/ai-triage`, null, { params: node_id ? { top_n, node_id } : { top_n } }).then((r) => r.data),
 
   exportUrl: (pid: string, fmt: string) => `/api/v1/projects/${pid}/export?format=${fmt}`,
 }

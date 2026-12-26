@@ -311,6 +311,101 @@ def import_seeds_raw(pid: str, req: ImportTextReq, _user: dict[str, Any] = Depen
 
 
 # ---- Runs, SSE, Resume, Seed Fanout ----
+@app.get("/api/v1/projects/{pid}/scan-status")
+def project_scan_status(pid: str, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    """Unified live status showing whether a project is idle or still has active runs/frontier/queues."""
+    import uuid as _uuid
+    from sqlalchemy import func, select, text
+    from ..db.pg_models import FrontierItem, Node, ScanRun
+    from ..worker import _redis_client
+
+    store = _store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    p_uuid = _uuid.UUID(pid)
+    run_counts = {"pending": 0, "running": 0, "completed": 0, "partial_failed": 0, "failed": 0, "cancelled": 0}
+    last_finished_at = None
+    frontier_active = {"pending": 0, "running": 0}
+    rep_alive = 0
+    ai_llm = 0
+    ai_any = 0
+    with store._session() as s:
+        for st, cnt in s.execute(
+            select(ScanRun.status, func.count()).where(ScanRun.project_id == p_uuid).group_by(ScanRun.status)
+        ).all():
+            if st in run_counts:
+                run_counts[st] = int(cnt)
+        lf = s.execute(
+            select(func.max(ScanRun.finished_at)).where(ScanRun.project_id == p_uuid, ScanRun.finished_at.is_not(None))
+        ).scalar_one_or_none()
+        last_finished_at = lf.isoformat() if lf else None
+        # Only count frontier items attached to currently active scan_runs (ignore stale orphan rows).
+        for st, cnt in s.execute(
+            select(FrontierItem.status, func.count())
+            .join(ScanRun, FrontierItem.scan_run_id == ScanRun.id)
+            .where(
+                FrontierItem.project_id == p_uuid,
+                ScanRun.status.in_(("pending", "running")),
+                FrontierItem.status.in_(("pending", "running")),
+            )
+            .group_by(FrontierItem.status)
+        ).all():
+            if st in frontier_active:
+                frontier_active[st] = int(cnt)
+        rep_row = s.execute(
+            text(
+                """
+                SELECT
+                  count(*) AS rep_alive,
+                  count(*) FILTER (WHERE props ? 'ai_analysis') AS ai_any,
+                  count(*) FILTER (WHERE props->'ai_analysis'->>'mode' = 'llm') AS ai_llm
+                FROM nodes
+                WHERE project_id = :pid
+                  AND kind = 'service'
+                  AND in_scope = true
+                  AND is_representative = true
+                  AND liveness_tier != 'unreachable'
+                """
+            ),
+            {"pid": str(p_uuid)},
+        ).mappings().first()
+        if rep_row:
+            rep_alive = int(rep_row["rep_alive"] or 0)
+            ai_any = int(rep_row["ai_any"] or 0)
+            ai_llm = int(rep_row["ai_llm"] or 0)
+
+    queues = {"io_probe": 0, "passive_api": 0, "cpu_parse": 0, "notify": 0}
+    try:
+        rc = _redis_client()
+        for q in queues:
+            queues[q] = int(rc.llen(q) or 0)
+    except Exception:
+        pass
+
+    active_running = run_counts["running"] + frontier_active["running"]
+    active_pending = run_counts["pending"] + frontier_active["pending"]
+    if active_running > 0:
+        state = "running"
+    elif active_pending > 0:
+        state = "queued"
+    else:
+        state = "idle"
+    return {
+        "project_id": pid,
+        "state": state,
+        "is_idle": state == "idle",
+        "runs": run_counts,
+        "frontier": frontier_active,
+        "queues": queues,
+        "ai_coverage": {
+            "analyzed_llm": ai_llm,
+            "analyzed_any": ai_any,
+            "representative_alive": rep_alive,
+        },
+        "last_finished_at": last_finished_at,
+    }
+
+
 @app.get("/api/v1/projects/{pid}/runs")
 def list_runs(pid: str, _user: dict[str, Any] = Depends(require_admin)) -> list[dict[str, Any]]:
     return _store().list_scan_runs(pid)
@@ -447,6 +542,8 @@ def list_nodes(
     has_openapi_or_sourcemap: bool = False,
     has_customization: bool = False,
     auth_outlier: bool = False,
+    edge_side_site: bool = False,
+    non_cdn_vuln_ip: bool = False,
     subnet_24: str | None = None,
     q: str | None = None,
     limit: int = Query(100, ge=1, le=500),
@@ -463,6 +560,7 @@ def list_nodes(
         "hide_suppressed": hide_suppressed, "include_inferred": include_inferred,
         "has_openapi_or_sourcemap": has_openapi_or_sourcemap,
         "has_customization": has_customization, "auth_outlier": auth_outlier,
+        "edge_side_site": edge_side_site, "non_cdn_vuln_ip": non_cdn_vuln_ip,
         "subnet_24": subnet_24, "q": q, "limit": limit, "offset": offset,
     }
     items, total = _store().query_nodes(pid, filters)
@@ -710,6 +808,92 @@ def run_cli_tool(pid: str, req: CliToolRunReq, _user: dict[str, Any] = Depends(r
     return {"run_id": run_id, "task_id": task.id, "tool": tool}
 
 
+
+
+class EdgePromoteReq(BaseModel):
+    node_ids: list[str]
+    run_scan: bool = True
+
+
+@app.post("/api/v1/projects/{pid}/edge/promote")
+def promote_edge_nodes(pid: str, req: EdgePromoteReq, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    """Promote detached same-cert/mapping/portscan edge services into project scope and optionally probe them."""
+    import ipaddress
+    from urllib.parse import urlsplit
+    from ..models import ScopeStatus, normalize_domain, normalize_ip
+    from ..worker import run_scan_task
+
+    store = _store()
+    proj = store.get_project(pid)
+    if not proj:
+        raise HTTPException(status_code=404, detail="project not found")
+    node_ids = list(dict.fromkeys(str(x).strip() for x in (req.node_ids or []) if str(x).strip()))[:50]
+    if not node_ids:
+        raise HTTPException(status_code=400, detail="node_ids required")
+
+    allowed_hosts = list(proj.get("allowed_hosts") or [])
+    allowed_cidrs = list(proj.get("allowed_cidrs") or [])
+    allowed_ports = list(proj.get("allowed_ports") or [])
+    denied_hosts = set(proj.get("denied_hosts") or [])
+    promoted: list[str] = []
+    skipped: list[dict[str, str]] = []
+    fake_net = ipaddress.ip_network("198.18.0.0/15")
+
+    for nid in node_ids:
+        node = store.get_node(nid)
+        if not node or str(node.get("project_id")) != str(pid) or node.get("kind") != NodeKind.SERVICE.value:
+            skipped.append({"id": nid, "reason": "not_found_or_not_service"})
+            continue
+        url = str(node["canonical_key"])
+        parts = urlsplit(url if "://" in url else f"https://{url}")
+        host = (parts.hostname or "").strip().lower()
+        port = parts.port or (443 if (parts.scheme or "").lower() == "https" else 80)
+        ip_norm = normalize_ip(host)
+        if ip_norm:
+            addr = ipaddress.ip_address(ip_norm)
+            if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified or (addr.version == 4 and addr in fake_net):
+                skipped.append({"id": nid, "reason": f"forbidden_ip:{ip_norm}"})
+                continue
+            cidr = f"{ip_norm}/32" if addr.version == 4 else f"{ip_norm}/128"
+            if cidr not in allowed_cidrs:
+                allowed_cidrs.append(cidr)
+        else:
+            dom = normalize_domain(host)
+            if not dom or dom in denied_hosts:
+                skipped.append({"id": nid, "reason": f"invalid_or_denied:{host}"})
+                continue
+            if dom not in allowed_hosts:
+                allowed_hosts.append(dom)
+        if allowed_ports and port not in allowed_ports:
+            allowed_ports.append(port)
+        store.upsert_node(
+            pid, NodeKind.SERVICE, url,
+            scope_status=ScopeStatus.IN_SCOPE,
+            source="edge_promote",
+            props_patch={"promoted_from_edge": True},
+        )
+        promoted.append(url)
+
+    if promoted:
+        store.update_project(pid, {
+            "allowed_hosts": allowed_hosts,
+            "allowed_cidrs": allowed_cidrs,
+            "allowed_ports": allowed_ports,
+        })
+    queued_run_id: str | None = None
+    if req.run_scan and promoted:
+        queued_run_id = store.create_scan_run(pid, mode="incremental", trigger_type="manual")
+        for u in dict.fromkeys(promoted):
+            store.enqueue_frontier(pid, queued_run_id, "service", u, depth=0, priority=9, source_ref="edge_promote", trigger_reason="edge_promote_manual")
+        run_scan_task.delay(queued_run_id, pid, "incremental")
+    return {
+        "promoted_count": len(promoted),
+        "promoted": promoted,
+        "skipped": skipped,
+        "queued_run_id": queued_run_id,
+    }
+
+
 @app.post("/api/v1/projects/{pid}/ai-triage")
 def trigger_ai_triage(
     pid: str,
@@ -719,10 +903,195 @@ def trigger_ai_triage(
 ) -> dict[str, Any]:
     from ..worker import ai_triage_task
 
-    if not _store().get_project(pid):
+    store = _store()
+    if not store.get_project(pid):
         raise HTTPException(status_code=404, detail="project not found")
-    task = ai_triage_task.delay(pid, top_n=top_n, node_id=node_id)
-    return {"task_id": task.id, "project_id": pid, "top_n": top_n, "node_id": node_id}
+    run_id = store.create_scan_run(pid, mode="passive_only", trigger_type="manual")
+    store.update_scan_run(run_id, status="pending", stats={"source": "ai_triage", "top_n": top_n, "node_id": node_id})
+    task = ai_triage_task.delay(pid, top_n=top_n, node_id=node_id, skip_analyzed=False, run_id=run_id)
+    return {"run_id": run_id, "task_id": task.id, "project_id": pid, "top_n": top_n, "node_id": node_id}
+
+
+class LlmProbeReq(BaseModel):
+    api_base: str = ""
+    api_key: str = ""
+    model: str = ""
+
+
+def _resolve_llm_probe_cfg(store: PGAssetStore, req: LlmProbeReq) -> tuple[str, str, str]:
+    import ipaddress
+    from urllib.parse import urlparse
+
+    src = store.get_source("llm_triage", redact_creds=False) or {}
+    cfg = src.get("config_json") or {}
+    saved_key = str((src.get("credentials_json") or {}).get("api_key") or "").strip()
+    saved_base = str(cfg.get("api_base") or cfg.get("base_url") or os.environ.get("AG_LLM_API_BASE") or "https://api.openai.com/v1").strip()
+    saved_model = str(cfg.get("model") or os.environ.get("AG_LLM_MODEL") or "gpt-4o-mini").strip()
+
+    raw_key = req.api_key.strip()
+    if not raw_key or set(raw_key) <= {"*", "•"} or "***" in raw_key:
+        eff_key = saved_key or os.environ.get("AG_LLM_API_KEY", "").strip()
+    else:
+        eff_key = raw_key
+    eff_base = (req.api_base.strip() or saved_base).rstrip("/")
+    for suffix in ("/chat/completions", "/models"):
+        if eff_base.endswith(suffix):
+            eff_base = eff_base[: -len(suffix)].rstrip("/")
+    eff_model = req.model.strip() or saved_model
+
+    parsed = urlparse(eff_base)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="接口地址必须以 http:// 或 https:// 开头")
+    host = parsed.hostname.strip().lower()
+    if host == "169.254.169.254":
+        raise HTTPException(status_code=400, detail="禁止访问云元数据地址 169.254.169.254")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local:
+            raise HTTPException(status_code=400, detail="禁止访问链路本地地址 (169.254.0.0/16)")
+    except ValueError:
+        pass
+    return eff_base, eff_key, eff_model
+
+
+@app.post("/api/v1/ai-triage/models")
+def list_llm_models(req: LlmProbeReq, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    import urllib.error
+    import urllib.request
+
+    eff_base, eff_key, _ = _resolve_llm_probe_cfg(_store(), req)
+    headers = {"Accept": "application/json", "User-Agent": "asset-graph/0.2"}
+    if eff_key:
+        headers["Authorization"] = f"Bearer {eff_key}"
+    http_req = urllib.request.Request(f"{eff_base}/models", headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(http_req, timeout=10) as resp:
+            raw = resp.read(2 * 1024 * 1024)
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        body = (exc.read(512) or b"").decode("utf-8", errors="replace")
+        raise HTTPException(status_code=502, detail=f"获取模型列表失败 (HTTP {exc.code}): {body[:160]}")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"无法连接模型服务：{type(exc).__name__}: {exc}")
+
+    items_raw = data.get("data") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    seen: set[str] = set()
+    models: list[dict[str, Any]] = []
+    for item in items_raw or []:
+        if isinstance(item, str):
+            mid = item.strip()
+            meta: dict[str, Any] = {}
+        elif isinstance(item, dict):
+            mid = str(item.get("id") or item.get("name") or "").strip()
+            meta = item
+        else:
+            continue
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        ctx_len = meta.get("context_length") or meta.get("max_model_len") or meta.get("context_window") or None
+        models.append({
+            "id": mid,
+            "owned_by": str(meta.get("owned_by") or "")[:40],
+            "context_length": int(ctx_len) if str(ctx_len).isdigit() else None,
+        })
+    models.sort(key=lambda x: x["id"].lower())
+    return {"ok": True, "api_base": eff_base, "count": len(models), "models": models}
+
+
+@app.post("/api/v1/ai-triage/test")
+def test_llm_connection(req: LlmProbeReq, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    import time
+    import urllib.error
+    import urllib.request
+
+    eff_base, eff_key, eff_model = _resolve_llm_probe_cfg(_store(), req)
+    headers = {"Content-Type": "application/json", "User-Agent": "asset-graph/0.2"}
+    if eff_key:
+        headers["Authorization"] = f"Bearer {eff_key}"
+    payload = {
+        "model": eff_model,
+        "messages": [{"role": "user", "content": "reply ok"}],
+        "max_tokens": 8,
+        "temperature": 0,
+    }
+    http_req = urllib.request.Request(
+        f"{eff_base}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    t0 = time.perf_counter()
+    try:
+        with urllib.request.urlopen(http_req, timeout=15) as resp:
+            raw = resp.read(512 * 1024)
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        body = (exc.read(512) or b"").decode("utf-8", errors="replace")
+        raise HTTPException(status_code=502, detail=f"检测失败 (HTTP {exc.code}): {body[:160]}")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"连接失败：{type(exc).__name__}: {exc}")
+    latency_ms = int((time.perf_counter() - t0) * 1000)
+    reply = str((((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or "").strip()[:80]
+    return {"ok": True, "model": eff_model, "latency_ms": latency_ms, "reply": reply}
+
+
+@app.get("/api/v1/ai-triage/status")
+def ai_triage_status(_user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    store = _store()
+    src = store.get_source("llm_triage", redact_creds=False) or {}
+    cfg = src.get("config_json") or {}
+    src_key = str((src.get("credentials_json") or {}).get("api_key") or "").strip()
+    if src.get("enabled") and src_key:
+        return {
+            "configured": True,
+            "source": "settings",
+            "enabled": True,
+            "api_base": str(cfg.get("api_base") or cfg.get("base_url") or "https://api.openai.com/v1"),
+            "model": str(cfg.get("model") or "gpt-4o-mini"),
+        }
+    env_key = os.environ.get("AG_LLM_API_KEY", "").strip()
+    if env_key:
+        return {
+            "configured": True,
+            "source": "env",
+            "enabled": True,
+            "api_base": os.environ.get("AG_LLM_API_BASE", "https://api.openai.com/v1"),
+            "model": os.environ.get("AG_LLM_MODEL", "gpt-4o-mini"),
+        }
+    return {
+        "configured": False,
+        "source": "offline",
+        "enabled": bool(src.get("enabled")),
+        "api_base": str(cfg.get("api_base") or cfg.get("base_url") or "https://api.openai.com/v1"),
+        "model": str(cfg.get("model") or "gpt-4o-mini"),
+    }
+
+
+@app.get("/api/v1/projects/{pid}/ai-triage/results")
+def ai_triage_results(
+    pid: str,
+    limit: int = Query(30, ge=1, le=100),
+    _user: dict[str, Any] = Depends(require_admin),
+) -> list[dict[str, Any]]:
+    store = _store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    rows = []
+    for n in store.list_nodes(pid, NodeKind.SERVICE):
+        ai = (n.get("props") or {}).get("ai_analysis")
+        if not isinstance(ai, dict) or not ai.get("summary"):
+            continue
+        rows.append({
+            "id": n["id"],
+            "url": n["canonical_key"],
+            "priority_score": int(n.get("priority_score") or 0),
+            "liveness_tier": n.get("liveness_tier"),
+            "status_class": n.get("status_class"),
+            "ai_analysis": ai,
+        })
+    rows.sort(key=lambda x: (str(x["ai_analysis"].get("analyzed_at") or ""), x["priority_score"]), reverse=True)
+    return rows[:limit]
 
 
 # ---- Free Keyless Intel & Local Search Dorks ----
@@ -823,6 +1192,116 @@ def expand_mapping_multi(pid: str, req: MultiMappingReq, _user: dict[str, Any] =
     run_id = store.create_scan_run(pid, mode="pivot_mapping", trigger_type="manual")
     task = multi_mapping_task.delay(run_id, pid, req.plugins, req.intent_type, req.value.strip(), bool(req.auto_enqueue))
     return {"run_id": run_id, "task_id": task.id, "plugins": req.plugins or ["__all__"], "intent_type": req.intent_type}
+
+
+
+
+# ---- v2.3 Deep Discovery Endpoints (M2/M3/M4/M5) ----
+@app.post("/api/v1/projects/{pid}/origin/verify")
+def trigger_origin_verify(pid: str, domain: str | None = Query(None), _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    from ..models import ScanStatus
+    from ..worker import origin_verify_task
+
+    store = _store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    run_id = store.create_scan_run(pid, mode="incremental", trigger_type="manual")
+    store.update_scan_run(run_id, status=ScanStatus.PENDING, stats={"source": "origin_verify"})
+    task = origin_verify_task.delay(run_id, pid, domain)
+    return {"run_id": run_id, "task_id": task.id}
+
+
+@app.get("/api/v1/projects/{pid}/pivot/candidates")
+def list_pivot_candidates(pid: str, limit: int = Query(12, ge=1, le=30), _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    from ..worker import build_pivot_candidates
+
+    store = _store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    return {"items": build_pivot_candidates(store, pid, limit=limit)}
+
+
+class PivotRunReq(BaseModel):
+    candidates: list[dict[str, str]]
+    plugins: list[str] | None = None
+
+
+@app.post("/api/v1/projects/{pid}/pivot/run")
+def run_pivot_candidates(pid: str, req: PivotRunReq, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    from ..worker import multi_mapping_task
+
+    store = _store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    selected = (req.candidates or [])[:5]
+    if not selected:
+        raise HTTPException(status_code=400, detail="candidates required")
+    runs: list[dict[str, Any]] = []
+    for c in selected:
+        it = str(c.get("intent_type") or "").strip().lower()
+        val = str(c.get("value") or "").strip()
+        if it not in ("favicon", "title", "cert", "domain", "ip", "raw") or not val:
+            continue
+        rid = store.create_scan_run(pid, mode="pivot_mapping", trigger_type="manual")
+        t = multi_mapping_task.delay(rid, pid, req.plugins, it, val, False)
+        runs.append({"run_id": rid, "task_id": t.id, "intent_type": it, "value": val})
+    return {"queued": len(runs), "runs": runs}
+
+
+@app.post("/api/v1/projects/{pid}/console/harvest")
+def trigger_console_harvest(pid: str, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    from ..models import ScanStatus
+    from ..worker import console_harvest_task
+
+    store = _store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    run_id = store.create_scan_run(pid, mode="incremental", trigger_type="manual")
+    store.update_scan_run(run_id, status=ScanStatus.PENDING, stats={"source": "console_harvest"})
+    task = console_harvest_task.delay(run_id, pid)
+    return {"run_id": run_id, "task_id": task.id}
+
+
+@app.post("/api/v1/projects/{pid}/reprobe-unknown")
+def reprobe_unknown_services(pid: str, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    from ..worker import run_scan_task
+
+    store = _store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    unknown_svcs = [
+        n["canonical_key"] for n in store.list_nodes(pid, NodeKind.SERVICE)
+        if n.get("in_scope") and n.get("liveness_tier") == "unknown"
+    ][:60]
+    if not unknown_svcs:
+        return {"queued": 0, "run_id": None}
+    run_id = store.create_scan_run(pid, mode="incremental", trigger_type="manual")
+    for u in unknown_svcs:
+        store.enqueue_frontier(pid, run_id, "service", u, depth=0, priority=8, source_ref="reprobe_unknown", trigger_reason="reprobe_unknown_manual")
+    run_scan_task.delay(run_id, pid, "incremental")
+    return {"queued": len(unknown_svcs), "run_id": run_id}
+
+
+class WebhookTestReq(BaseModel):
+    webhook_url: str = ""
+    project_name: str = "global"
+
+
+@app.post("/api/v1/notifications/test")
+def test_webhook_notification(req: WebhookTestReq, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    from ..plugins.notify import send_webhook_test
+
+    store = _store()
+    url = (req.webhook_url or "").strip()
+    if not url:
+        src = store.get_source("webhook_generic", redact_creds=False) or {}
+        url = str((src.get("config_json") or {}).get("webhook_url") or (src.get("credentials_json") or {}).get("webhook_url") or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="请先填写或保存 webhook_generic 的 Webhook 地址")
+    try:
+        return send_webhook_test(url, req.project_name)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Webhook 测试失败: {type(exc).__name__}: {exc}")
 
 
 # ---- Exports ----

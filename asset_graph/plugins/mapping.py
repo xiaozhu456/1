@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from typing import Any
 
 import httpx
@@ -10,6 +11,13 @@ import httpx
 from ..models import normalize_domain, normalize_ip, normalize_service_url
 
 MAPPING_PLUGINS = ("mapping_fofa", "mapping_hunter", "mapping_quake", "mapping_shodan")
+
+
+
+def _ipv4_client(timeout: float) -> httpx.Client:
+    """Create an httpx.Client bound to IPv4 (avoids container IPv6 Errno 101) with 1 transport retry."""
+    transport = httpx.HTTPTransport(local_address="0.0.0.0", retries=1)
+    return httpx.Client(transport=transport, timeout=timeout, follow_redirects=False)
 
 
 def _esc(val: str) -> str:
@@ -32,7 +40,7 @@ def build_mapping_queries(intent_type: str, value: str) -> dict[str, str]:
             "mapping_fofa": f'domain="{de}" || cert="{de}"',
             "mapping_hunter": f'domain.suffix="{de}" || cert.subject="{de}"',
             "mapping_quake": f'domain:"{de}" OR cert:"{de}"',
-            "mapping_shodan": f'hostname:"{de}" OR ssl:"{de}"',
+            "mapping_shodan": f'hostname:"{de}"',
         }
     if it == "cert":
         return {
@@ -83,7 +91,7 @@ def query_mapping_api(
         return []
     eff_size = max(1, min(int(size), 100))
 
-    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+    with _ipv4_client(timeout) as client:
         if plugin_key == "mapping_fofa":
             email = str(credentials.get("email") or "").strip()
             key = str(credentials.get("api_key") or "").strip()
@@ -185,11 +193,34 @@ def query_mapping_api(
             if not key:
                 raise ValueError("mapping_shodan missing api_key")
             base = str(cfg.get("base_url") or "https://api.shodan.io/shodan/host/search")
+            sub_queries = [q]
+            if " OR " in q:
+                parts = [p.strip() for p in re.split(r"\s+OR\s+", q) if p.strip()]
+                if len(parts) > 1:
+                    sub_queries = [q]
             resp = client.get(base, params={"key": key, "query": q})
-            resp.raise_for_status()
-            data = resp.json()
-            if data.get("error"):
-                raise RuntimeError(f"Shodan error: {data.get('error')}")
+            if resp.status_code == 400 and " OR " in q and "corporate" in resp.text.lower():
+                raw_matches: list[dict[str, Any]] = []
+                seen_ip_port: set[tuple[str, int]] = set()
+                for sq in [p.strip() for p in q.split(" OR ") if p.strip()][:3]:
+                    sr = client.get(base, params={"key": key, "query": sq})
+                    if sr.status_code >= 400:
+                        raise RuntimeError(f"Shodan HTTP {sr.status_code}: {sr.text[:160]}")
+                    sd = sr.json()
+                    if sd.get("error"):
+                        raise RuntimeError(f"Shodan error: {sd.get('error')}")
+                    for item in sd.get("matches") or []:
+                        k = (str(item.get("ip_str") or ""), int(item.get("port") or 0))
+                        if k not in seen_ip_port:
+                            seen_ip_port.add(k)
+                            raw_matches.append(item)
+                data = {"matches": raw_matches}
+            else:
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"Shodan HTTP {resp.status_code}: {resp.text[:160]}")
+                data = resp.json()
+                if data.get("error"):
+                    raise RuntimeError(f"Shodan error: {data.get('error')}")
             out = []
             for m in (data.get("matches") or [])[:eff_size]:
                 ip_s = normalize_ip(str(m.get("ip_str") or ""))
@@ -197,7 +228,7 @@ def query_mapping_api(
                 if not ip_s or not p_int:
                     continue
                 scheme = "https" if m.get("ssl") or p_int in (443, 8443, 9443) else "http"
-                svc, _, svc_port, _ = normalize_service_url(f"{scheme}://{ip_s}:{p_int}")
+                svc, _, svc_port, _ = normalize_service_url(f"{scheme}://[{ip_s}]:{p_int}" if ":" in ip_s else f"{scheme}://{ip_s}:{p_int}")
                 if svc:
                     hnames = [normalize_domain(str(x)) for x in (m.get("hostnames") or []) if normalize_domain(str(x))]
                     title = str((m.get("http") or {}).get("title") or "")

@@ -64,6 +64,8 @@ const capsules = [
   { key: 'cb', label: '前后台串联' },
   { key: 'docs', label: '接口文档 · SourceMap' },
   { key: 'auth_outlier', label: '鉴权异常子系统' },
+  { key: 'edge_side', label: '同证/旁站边缘' },
+  { key: 'vuln_ip', label: '非CDN高危IP' },
 ]
 
 async function fetchNodes() {
@@ -88,6 +90,19 @@ async function fetchNodes() {
     if (activeCapsule.value === 'cb') params.side_tag = 'b_side'
     if (activeCapsule.value === 'docs') params.has_openapi_or_sourcemap = true
     if (activeCapsule.value === 'auth_outlier') params.auth_outlier = true
+    if (activeCapsule.value === 'edge_side') {
+      params.kind = 'service'
+      params.only_rep = undefined
+      params.in_scope = false
+      params.edge_side_site = true
+      params.hide_suppressed = false
+    }
+    if (activeCapsule.value === 'vuln_ip') {
+      params.kind = 'ip'
+      params.only_rep = undefined
+      params.non_cdn_vuln_ip = true
+      params.hide_suppressed = false
+    }
 
     const res = await api.listNodes(props.projectId, params)
     rows.value = res.items
@@ -145,6 +160,41 @@ async function toggleStar(row: any) {
   row.starred = !row.starred
 }
 
+async function promoteOne(row: any) {
+  try {
+    const res = await api.promoteEdgeNodes(props.projectId, [row.id], true)
+    ElMessage.success(`已纳入范围并入队探测（${res.promoted_count} 条）`)
+    fetchNodes()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '纳入探测失败')
+  }
+}
+
+async function promoteCurrentPage() {
+  const ids = rows.value.filter((r: any) => !r.in_scope && r.kind === 'service').map((r: any) => r.id).slice(0, 50)
+  if (!ids.length) {
+    ElMessage.info('当前页没有待纳入的域外边缘服务')
+    return
+  }
+  try {
+    const res = await api.promoteEdgeNodes(props.projectId, ids, true)
+    ElMessage.success(`已批量纳入 ${res.promoted_count} 条边缘服务并入队探测（跳过 ${res.skipped?.length || 0} 条）`)
+    fetchNodes()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '批量纳入失败')
+  }
+}
+
+async function reprobeUnknownNodes() {
+  try {
+    const res = await api.reprobeUnknown(props.projectId)
+    if (!res.queued) ElMessage.info('当前项目没有待重探的 unknown 服务')
+    else ElMessage.success(`已入队重探 ${res.queued} 个 unknown 服务（批次 ${res.run_id?.slice(0, 8)}）`)
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '重探 unknown 失败')
+  }
+}
+
 async function muteNode(row: any) {
   await api.createSuppression({
     project_id: props.projectId,
@@ -154,6 +204,22 @@ async function muteNode(row: any) {
   })
   ElMessage.success('已加入降噪隐藏规则')
   fetchNodes()
+}
+
+async function triggerAiTriage() {
+  if (!detail.value) return
+  try {
+    await api.runAiTriage(props.projectId, 1, detail.value.id)
+    ElMessage.success('已提交该节点的 LLM 深挖任务，约 3–5 秒后刷新详情')
+    window.setTimeout(async () => {
+      if (detail.value) {
+        const refreshed = await api.getNode(detail.value.id).catch(() => null)
+        if (refreshed) detail.value = refreshed
+      }
+    }, 3500)
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '发起 AI 深挖失败')
+  }
 }
 
 async function triggerPivot(query: string) {
@@ -188,12 +254,13 @@ async function renderMiniGraph() {
     container: miniCyEl.value,
     elements,
     layout: {
-      name: 'cose',
+      name: 'concentric',
       animate: false,
-      padding: 36,
-      nodeRepulsion: () => 22000,
-      idealEdgeLength: () => 120,
-      nodeOverlap: 22,
+      padding: 42,
+      minNodeSpacing: 52,
+      avoidOverlap: true,
+      concentric: (node: any) => (node.id() === detail.value?.id ? 10 : 1),
+      levelWidth: () => 1,
     },
     style: [
       {
@@ -218,9 +285,13 @@ async function renderMiniGraph() {
         style: { 'background-color': '#f97316', width: 24, height: 24 },
       },
       {
+        selector: 'edge:selected, edge.hovered',
+        style: { label: 'data(label)' },
+      },
+      {
         selector: 'edge',
         style: {
-          label: 'data(label)',
+          label: '',
           'font-size': '8px',
           color: '#cbd5e1',
           'text-rotation': 'autorotate',
@@ -316,6 +387,8 @@ watch(drawerOpen, (open) => {
         <el-checkbox v-model="hideSuppressed">隐藏已降噪项</el-checkbox>
         <el-checkbox v-model="includeInferred">包含推导资产</el-checkbox>
         <el-button type="primary" size="small" @click="fetchNodes">查询（共 {{ total }} 条）</el-button>
+        <el-button v-if="activeCapsule === 'edge_side' && rows.length" type="warning" size="small" @click="promoteCurrentPage">本页全部纳入探测</el-button>
+        <el-button v-if="kind === 'service'" size="small" plain @click="reprobeUnknownNodes">重探 unknown</el-button>
       </div>
 
       <el-table :data="rows" v-loading="loading" size="small" stripe @row-click="openDrawer" style="cursor:pointer">
@@ -363,14 +436,28 @@ watch(drawerOpen, (open) => {
                 {{ formatPriorityReason(r).text }}
               </span>
             </template>
-            <span v-else style="color:#94a3b8;font-size:12px">-</span>
+            <span v-else-if="!row.props?.pivot_query && !row.props?.internetdb_vulns?.length && !row.props?.tcp_proto" style="color:#94a3b8;font-size:12px">-</span>
+            <div v-if="row.props?.tcp_proto" style="font-size:11px;color:#0369a1;margin-top:2px">
+              协议：{{ row.props.tcp_proto }}<span v-if="row.props?.http_status"> · {{ row.props.http_status }}</span><span v-if="row.props?.tcp_banner"> · {{ row.props.tcp_banner }}</span>
+            </div>
+            <div v-if="row.props?.pivot_query && !row.in_scope" style="font-size:11px;color:#7c3aed;margin-top:2px">
+              边缘来源：{{ row.props.pivot_query }}
+            </div>
+            <div v-if="row.props?.internetdb_ports?.length" style="font-size:11px;color:#475569;margin-top:2px">
+              端口：{{ row.props.internetdb_ports.slice(0, 10).join(', ') }}
+            </div>
           </template>
         </el-table-column>
-        <el-table-column label="标记" width="110">
+        <el-table-column label="标记" width="130">
           <template #default="{ row }">
             <el-tag v-if="row.is_shadow_candidate" size="small" type="warning" style="margin:2px">影子</el-tag>
             <el-tag v-if="row.is_inferred" size="small" type="info" style="margin:2px">推导</el-tag>
             <el-tag v-if="row.legacy_score >= 40" size="small" type="danger" style="margin:2px">老旧 {{ row.legacy_score }}</el-tag>
+            <el-tag v-if="row.props?.internetdb_vulns?.length && !row.props?.cdn_waf_vendor" size="small" type="danger" style="margin:2px">CVE ×{{ row.props.internetdb_vulns.length }}</el-tag>
+            <el-tag v-else-if="row.props?.cdn_waf_vendor && row.kind === 'ip'" size="small" type="info" style="margin:2px">CDN·{{ row.props.cdn_waf_vendor }}</el-tag>
+            <el-tag v-if="!row.in_scope && row.kind === 'service'" size="small" type="warning" style="margin:2px">域外边缘</el-tag>
+            <el-tag v-if="row.props?.verified_origins?.length" size="small" type="danger" style="margin:2px">已验源站 ×{{ row.props.verified_origins.length }}</el-tag>
+            <el-tag v-if="row.props?.meta_clues?.length" size="small" type="success" style="margin:2px">元线索 ×{{ row.props.meta_clues.length }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="研判状态" width="120" @click.stop>
@@ -380,8 +467,9 @@ watch(drawerOpen, (open) => {
             </el-select>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="110" fixed="right">
+        <el-table-column label="操作" width="165" fixed="right">
           <template #default="{ row }">
+            <el-button v-if="!row.in_scope && row.kind === 'service'" size="small" link type="warning" @click.stop="promoteOne(row)">纳入探测</el-button>
             <el-button size="small" link type="primary" @click.stop="emit('open-graph', row.id)">图谱</el-button>
             <el-button size="small" link type="info" @click.stop="muteNode(row)">隐藏</el-button>
           </template>
@@ -425,6 +513,31 @@ watch(drawerOpen, (open) => {
             <el-form-item label="排查备注"><el-input v-model="editNote" type="textarea" :rows="3" placeholder="记录你的分析结论或下一步计划" /></el-form-item>
             <el-form-item><el-button type="primary" @click="saveTriage">保存研判记录</el-button></el-form-item>
           </el-form>
+
+          <div v-if="(detail.props?.console_harvest_sources || []).length" style="margin-top:14px;padding:10px 12px;border-radius:8px;background:#fef3c7;border:1px solid #fcd34d;font-size:12px">
+            <div style="font-weight:600;color:#92400e;margin-bottom:4px">管控台只读二次抽取清单（共 {{ detail.props?.console_harvest_count || 0 }} 条）</div>
+            <el-tag v-for="src in detail.props.console_harvest_sources" :key="src" size="small" type="warning" style="margin:2px">{{ src }}</el-tag>
+          </div>
+
+          <div v-if="detail.kind === 'service'" style="margin-top:16px;padding-top:14px;border-top:1px solid #e2e8f0">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+              <div style="font-weight:600">LLM 深挖（AI 研判）</div>
+              <el-button size="small" type="primary" plain @click="triggerAiTriage">深挖此节点</el-button>
+            </div>
+            <div v-if="detail.props?.ai_analysis" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;font-size:12px;line-height:1.6">
+              <div style="margin-bottom:4px">
+                <el-tag size="small" :type="detail.props.ai_analysis.mode === 'llm' ? 'success' : 'info'" style="margin-right:6px">
+                  {{ detail.props.ai_analysis.mode === 'llm' ? `LLM (${detail.props.ai_analysis.model})` : '离线启发式' }}
+                </el-tag>
+                <span>{{ detail.props.ai_analysis.summary }}</span>
+              </div>
+              <div style="color:#475569"><strong>鉴权：</strong>{{ detail.props.ai_analysis.auth_assessment }}</div>
+              <ul v-if="(detail.props.ai_analysis.next_checks || []).length" style="margin:4px 0 0 18px;padding:0;color:#334155">
+                <li v-for="(c, i) in detail.props.ai_analysis.next_checks" :key="i">{{ c }}</li>
+              </ul>
+            </div>
+            <div v-else style="font-size:12px;color:#94a3b8">暂未分析，点击右上角「深挖此节点」生成结构化研判简报。</div>
+          </div>
 
           <div v-if="detail.props?.pivot_queries" style="margin-top:16px;padding-top:14px;border-top:1px solid #e2e8f0">
             <div style="font-weight:600;margin-bottom:8px">一键横向测绘反查</div>
@@ -490,6 +603,14 @@ watch(drawerOpen, (open) => {
             <el-tag v-for="rt in detail.props.frontend_routes" :key="rt" size="small" class="mono" style="margin:2px">{{ rt }}</el-tag>
           </div>
           <div v-else style="color:#94a3b8;font-size:12px">暂无路由记录</div>
+          <div v-if="(detail.props?.sourcemap_comment_hints || []).length" style="margin-top:12px">
+            <div style="font-weight:600;margin-bottom:4px">SourceMap 敏感注释线索</div>
+            <el-table :data="detail.props.sourcemap_comment_hints.slice(0, 30)" size="small" max-height="180" stripe>
+              <el-table-column prop="kind" label="类型" width="110" />
+              <el-table-column prop="source" label="文件" width="180" class-name="mono" show-overflow-tooltip />
+              <el-table-column prop="snippet" label="摘要" class-name="mono" show-overflow-tooltip />
+            </el-table>
+          </div>
           <div style="margin-top:12px;font-weight:600;margin-bottom:4px">SourceMap 源码目录</div>
           <div v-if="(detail.props?.sourcemap_sources || []).length">
             <el-tag v-for="sm in detail.props.sourcemap_sources" :key="sm" size="small" type="warning" class="mono" style="margin:2px">{{ sm }}</el-tag>

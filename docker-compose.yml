@@ -67,8 +67,8 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     dns:
+      - 192.168.8.134
       - 192.168.8.2
-      - 223.5.5.5
     command: ["sh", "-c", "alembic upgrade head && uvicorn asset_graph.api.main:app --host 0.0.0.0 --port 8000 --workers 2"]
     volumes:
       - /var/lib/asset-graph/raw:/data/raw
@@ -95,8 +95,8 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     dns:
+      - 192.168.8.134
       - 192.168.8.2
-      - 223.5.5.5
     command: ["celery", "-A", "asset_graph.worker:celery_app", "worker", "-Q", "io_probe,passive_api", "-P", "threads", "-c", "16", "--loglevel=info"]
     volumes:
       - /var/lib/asset-graph/raw:/data/raw
@@ -115,8 +115,8 @@ services:
     restart: unless-stopped
     env_file: .env
     dns:
+      - 192.168.8.134
       - 192.168.8.2
-      - 223.5.5.5
     command: ["celery", "-A", "asset_graph.worker:celery_app", "worker", "-Q", "cpu_parse,notify", "-c", "2", "--max-tasks-per-child=200", "--loglevel=info"]
     volumes:
       - /var/lib/asset-graph/raw:/data/raw
@@ -150,5 +150,5 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./deploy/frontend-dist:/srv:ro
     depends_on: [api]
-    mem_limit: 96m
+    mem_limit: 128m
     cpus: "0.2"

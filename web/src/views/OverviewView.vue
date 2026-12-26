@@ -29,16 +29,19 @@ const overlaps = ref<any[]>([])
 const changeTab = ref<'instant' | 'daily_digest'>('instant')
 const changes = ref<any[]>([])
 const fanout = ref<Record<string, any>>({})
+const scanStatus = ref<any>(null)
 
 async function refresh() {
   if (!props.projectId) return
-  const [ov, top, ovl, ch] = await Promise.all([
+  const [ov, top, ovl, ch, st] = await Promise.all([
     api.overview(props.projectId),
     api.listNodes(props.projectId, { kind: 'service', only_rep: false, hide_suppressed: true, limit: 10 }),
     api.overlaps(),
     api.listChanges(props.projectId, { digest_bucket: changeTab.value, limit: 100 }),
+    api.getScanStatus(props.projectId).catch(() => null),
   ])
   overview.value = ov
+  scanStatus.value = st
   topAssets.value = (top?.items || []).slice().sort((a: any, b: any) => Number(b.priority_score || 0) - Number(a.priority_score || 0))
   overlaps.value = ovl
   changes.value = ch
@@ -122,7 +125,16 @@ async function muteRule(row: any) {
       <el-button size="small" @click="emit('navigate', 'assets')">查看全部资产清单</el-button>
       <el-button size="small" @click="emit('navigate', 'graph')">打开资产关系图谱</el-button>
       <el-button size="small" plain @click="emit('navigate', 'settings')">系统配置（范围 / API / 告警）</el-button>
-      <span style="margin-left:auto;font-size:12px;color:#64748b">点击「详情」查看完整证据</span>
+      <el-tag
+        v-if="scanStatus"
+        size="small"
+        style="cursor:pointer;margin-left:auto"
+        :type="scanStatus.state === 'running' ? 'warning' : scanStatus.state === 'queued' ? 'primary' : 'success'"
+        @click="emit('navigate', 'runs')"
+      >
+        {{ scanStatus.state === 'running' ? `扫描进行中（${(scanStatus.runs?.running || 0) + (scanStatus.runs?.pending || 0)} 任务）` : scanStatus.state === 'queued' ? `排队中（${scanStatus.runs?.pending || 0}）` : `全部完成（空闲）· LLM ${scanStatus.ai_coverage?.analyzed_llm || 0}/${scanStatus.ai_coverage?.representative_alive || 0}` }}
+      </el-tag>
+      <span v-else style="margin-left:auto;font-size:12px;color:#64748b">点击「详情」查看完整证据</span>
     </div>
 
     <!-- 14 项能力实时态势条 -->

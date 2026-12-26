@@ -9,6 +9,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..models import (
@@ -368,6 +370,19 @@ class PGAssetStore:
             s.commit()
             return True
 
+    def record_source_usage(self, plugin_key: str, amount: int = 1) -> None:
+        """Increment used_today counter without blocking callers (for LLM / metered telemetry)."""
+        today = date.today()
+        with self._session() as s:
+            r = s.execute(select(SourceConfig).where(SourceConfig.plugin_key == plugin_key).with_for_update()).scalar_one_or_none()
+            if not r:
+                return
+            if r.quota_reset_date != today:
+                r.used_today = 0
+                r.quota_reset_date = today
+            r.used_today += max(0, int(amount))
+            s.commit()
+
     # ---- Blacklist & suppression ----
     def add_blacklist_entry(self, sig_type: str, sig_value: str, label: str, project_id: str | None = None) -> dict[str, Any]:
         with self._session() as s:
@@ -652,17 +667,9 @@ class PGAssetStore:
         with self._session() as s:
             pid = self._pid(s, project)
             rid = _as_uuid(scan_run_id)
-            exists = s.execute(
-                select(FrontierItem.id).where(
-                    FrontierItem.scan_run_id == rid,
-                    FrontierItem.target_kind == target_kind,
-                    FrontierItem.target_key == target_key,
-                )
-            ).first()
-            if exists:
-                return False
-            s.add(
-                FrontierItem(
+            stmt = (
+                pg_insert(FrontierItem)
+                .values(
                     project_id=pid,
                     scan_run_id=rid,
                     target_kind=target_kind,
@@ -673,9 +680,12 @@ class PGAssetStore:
                     trigger_reason=trigger_reason,
                     status=eff_st,
                 )
+                .on_conflict_do_nothing(index_elements=["scan_run_id", "target_kind", "target_key"])
+                .returning(FrontierItem.id)
             )
+            inserted = s.execute(stmt).first()
             s.commit()
-            return True
+            return inserted is not None
 
     def pop_next_frontier(self, scan_run_id: str) -> dict[str, Any] | None:
         rid = _as_uuid(scan_run_id)
@@ -817,6 +827,55 @@ class PGAssetStore:
                 inferred_proto = "http"
 
         parent_uuid = _as_uuid(discovered_from_id) if discovered_from_id else None
+        for _attempt in range(2):
+            try:
+                return self._upsert_node_once(
+                    project, kind, canonical_key,
+                    display_label=display_label, protocol=protocol, inferred_proto=inferred_proto,
+                    scope_status=scope_status, source=source, props_patch=props_patch,
+                    liveness_tier=liveness_tier, baseline_mode=baseline_mode,
+                    status_class=status_class, scan_decision=scan_decision,
+                    lifecycle=lifecycle, triage_status=triage_status,
+                    asset_category=asset_category, side_tag=side_tag,
+                    auth_scheme=auth_scheme, is_shadow_candidate=is_shadow_candidate,
+                    legacy_score=legacy_score, confidence=confidence,
+                    is_inferred=is_inferred, parent_uuid=parent_uuid,
+                    expansion_depth=expansion_depth,
+                )
+            except IntegrityError:
+                if _attempt == 1:
+                    raise
+        raise RuntimeError("unreachable")
+
+    def _upsert_node_once(
+        self,
+        project: str,
+        kind: NodeKind,
+        canonical_key: str,
+        *,
+        display_label: str,
+        protocol: str | None,
+        inferred_proto: str,
+        scope_status: ScopeStatus | None,
+        source: str,
+        props_patch: dict[str, Any] | None,
+        liveness_tier: LivenessTier | None,
+        baseline_mode: BaselineMode | None,
+        status_class: StatusClass | None,
+        scan_decision: ScanDecision | None,
+        lifecycle: NodeLifecycle | None,
+        triage_status: TriageStatus | None,
+        asset_category: AssetCategory | None,
+        side_tag: SideTag | None,
+        auth_scheme: AuthScheme | None,
+        is_shadow_candidate: bool | None,
+        legacy_score: int | None,
+        confidence: int | None,
+        is_inferred: bool | None,
+        parent_uuid: uuid.UUID | None,
+        expansion_depth: int | None,
+    ) -> tuple[str, bool]:
+        now = datetime.now(timezone.utc)
         with self._session() as s:
             pid = self._pid(s, project)
             n = s.execute(
@@ -1005,6 +1064,22 @@ class PGAssetStore:
                 q = q.where(func.jsonb_array_length(func.coalesce(Node.props["customization_evidence"], text("'[]'::jsonb"))) > 0)
             if filters.get("auth_outlier"):
                 q = q.where(Node.props["auth_inconsistency_outlier"].astext == "true")
+            if filters.get("edge_side_site"):
+                q = q.where(
+                    Node.kind == NodeKind.SERVICE.value,
+                    Node.in_scope.is_(False),
+                    (
+                        Node.props.has_key("mapping_sources")
+                        | (Node.props["pivot_query"].astext.ilike("%cert=%"))
+                        | (Node.props["from_portscan"].astext == "true")
+                    ),
+                )
+            if filters.get("non_cdn_vuln_ip"):
+                q = q.where(
+                    Node.kind == NodeKind.IP.value,
+                    func.jsonb_array_length(func.coalesce(Node.props["internetdb_vulns"], text("'[]'::jsonb"))) > 0,
+                    func.coalesce(Node.props["cdn_waf_vendor"].astext, "") == "",
+                )
             total = int(s.execute(select(func.count()).select_from(q.subquery())).scalar_one())
             limit = min(500, max(1, int(filters.get("limit", 100))))
             offset = max(0, int(filters.get("offset", 0)))
@@ -1054,15 +1129,33 @@ class PGAssetStore:
         with self._session() as s:
             pid = self._pid(s, project)
             s_id, d_id = _as_uuid(src_id), _as_uuid(dst_id)
-            e = s.execute(select(Edge).where(Edge.project_id == pid, Edge.src_id == s_id, Edge.dst_id == d_id, Edge.rel == rel.value, Edge.source == source)).scalar_one_or_none()
-            if e is None:
-                s.add(Edge(project_id=pid, src_id=s_id, dst_id=d_id, rel=rel.value, source=source, confidence=int(confidence), evidence_ref=evidence_ref, meta=meta or {}, is_active=True, first_seen=now, last_seen=now))
-            else:
-                e.last_seen = now
-                e.is_active = True
-                e.evidence_ref = evidence_ref
-                e.confidence = int(confidence)
-                e.meta = meta or {}
+            stmt = (
+                pg_insert(Edge)
+                .values(
+                    project_id=pid,
+                    src_id=s_id,
+                    dst_id=d_id,
+                    rel=rel.value,
+                    source=source,
+                    confidence=int(confidence),
+                    evidence_ref=evidence_ref,
+                    meta=meta or {},
+                    is_active=True,
+                    first_seen=now,
+                    last_seen=now,
+                )
+                .on_conflict_do_update(
+                    index_elements=["project_id", "src_id", "dst_id", "rel", "source"],
+                    set_={
+                        "last_seen": now,
+                        "is_active": True,
+                        "evidence_ref": evidence_ref,
+                        "confidence": int(confidence),
+                        "meta": meta or {},
+                    },
+                )
+            )
+            s.execute(stmt)
             s.commit()
 
     def list_edges(self, project: str) -> list[dict[str, Any]]:
@@ -1309,7 +1402,56 @@ class PGAssetStore:
             if n:
                 n.cluster_id = _as_uuid(cluster_id) if cluster_id else None
                 n.is_representative = bool(is_representative)
+                try:
+                    s.commit()
+                except IntegrityError:
+                    s.rollback()
+
+    def bulk_update_node_priorities(self, updates: list[tuple[str, int, list[str]]]) -> None:
+        if not updates:
+            return
+        with self._session() as s:
+            stmt = text(
+                "UPDATE nodes SET priority_score = :score, priority_reasons = CAST(:reasons AS jsonb) WHERE id = CAST(:nid AS uuid)"
+            )
+            params = [
+                {"nid": str(nid), "score": int(score), "reasons": json.dumps(list(reasons), ensure_ascii=False)}
+                for nid, score, reasons in updates
+            ]
+            s.execute(stmt, params)
+            s.commit()
+
+    def bulk_update_node_clusters(self, updates: list[tuple[str, str | None, bool]]) -> None:
+        if not updates:
+            return
+        with self._session() as s:
+            stmt = text(
+                "UPDATE nodes SET cluster_id = CAST(:cid AS uuid), is_representative = :is_rep WHERE id = CAST(:nid AS uuid)"
+            )
+            params = [
+                {"nid": str(nid), "cid": str(cid) if cid else None, "is_rep": bool(is_rep)}
+                for nid, cid, is_rep in updates
+            ]
+            try:
+                s.execute(stmt, params)
                 s.commit()
+            except IntegrityError:
+                s.rollback()
+
+    def bulk_patch_node_props(self, updates: list[tuple[str, dict[str, Any]]]) -> None:
+        if not updates:
+            return
+        now = datetime.now(timezone.utc)
+        with self._session() as s:
+            stmt = text(
+                "UPDATE nodes SET props = props || CAST(:patch AS jsonb), last_seen = :now WHERE id = CAST(:nid AS uuid)"
+            )
+            params = [
+                {"nid": str(nid), "patch": json.dumps(patch, ensure_ascii=False), "now": now}
+                for nid, patch in updates
+            ]
+            s.execute(stmt, params)
+            s.commit()
 
     def update_node_priority(self, node_id: str, score: int, reasons: list[str]) -> None:
         with self._session() as s:

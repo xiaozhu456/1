@@ -16,7 +16,7 @@ from croniter import croniter
 
 from .db.pg_store import PGAssetStore
 from .guardrail import AssetScopeGuard
-from .models import ChangeSeverity, ChangeType, EdgeRel, FrontierStatus, NodeKind, ProbeKind, ScanStatus, ScopeConfig, ScopeStatus, SeedRecord, infer_env_tag, ip_subnet_24, normalize_domain
+from .models import AssetCategory, ChangeSeverity, ChangeType, EdgeRel, FrontierStatus, LivenessTier, NodeKind, ProbeKind, ScanStatus, ScopeConfig, ScopeStatus, SeedRecord, infer_env_tag, ip_subnet_24, normalize_domain
 from .plugins.ct_logs import query_ct_certspotter, query_ct_crtsh
 from .plugins.mapping import query_mapping_api
 from .plugins.notify import send_webhook_digest, send_webhook_instant
@@ -42,10 +42,12 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     task_acks_late=True,
     broker_connection_retry_on_startup=True,
-    broker_transport_options={"visibility_timeout": 3600},
+    broker_transport_options={"visibility_timeout": 900},
     task_routes={
         "asset_graph.worker.run_scan_task": {"queue": "io_probe"},
         "asset_graph.worker.cli_tool_task": {"queue": "io_probe"},
+        "asset_graph.worker.origin_verify_task": {"queue": "io_probe"},
+        "asset_graph.worker.console_harvest_task": {"queue": "io_probe"},
         "asset_graph.worker.free_intel_task": {"queue": "passive_api"},
         "asset_graph.worker.passive_expand_task": {"queue": "passive_api"},
         "asset_graph.worker.pivot_mapping_task": {"queue": "passive_api"},
@@ -165,7 +167,7 @@ def run_scan_task(run_id: str, project_id: str, mode: str = "incremental") -> di
         stop_event=stop_evt,
         on_progress=_on_progress,
         write_exports=True,
-        probe_concurrency=int((proj.get("policy_json") or {}).get("probe_concurrency") or 6),
+        probe_concurrency=int((proj.get("policy_json") or {}).get("probe_concurrency") or 10),
     )
     if existing_frontier:
         # Restore seed keys for fanout stats on initial run.
@@ -179,45 +181,116 @@ def run_scan_task(run_id: str, project_id: str, mode: str = "incremental") -> di
     store.apply_suppression_rules(project_id)
     dispatch_notifications_task.delay(project_id, run_id)
 
-    # Auto-chain naabu (console-24) + katana (depth=2) once per cooldown window on primary completed scans.
+    # Auto-chain follow-up enrichment pipelines once per cooldown window on primary completed scans.
     auto_chained: list[str] = []
-    if _should_auto_chain_cli(proj, existing_frontier, res):
-        from .plugins.cli_scanners import detect_cli_tools
+    policy = dict(proj.get("policy_json") or {})
+    if _is_primary_completed_scan(existing_frontier, res):
+        rc = _redis_client()
+        # 1) Go CLI scanners (1h cooldown)
+        if bool(policy.get("auto_cli_tools", True)):
+            from .plugins.cli_scanners import detect_cli_tools
 
-        tools = detect_cli_tools()
-        rc = _redis_client()
-        if tools.get("naabu", {}).get("available") and rc.set(f"ag:autocli:{project_id}:naabu", "1", nx=True, ex=600):
-            nb_run = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
-            cli_tool_task.delay(nb_run, project_id, "naabu", "", {"ports": "console-24", "timeout": 120, "from_auto_cli": True}, True)
-            auto_chained.append("naabu")
-        if tools.get("katana", {}).get("available") and rc.set(f"ag:autocli:{project_id}:katana", "1", nx=True, ex=600):
-            kt_run = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
-            cli_tool_task.delay(kt_run, project_id, "katana", "", {"depth": 2, "timeout": 120, "from_auto_cli": True}, False)
-            auto_chained.append("katana")
-    if _should_auto_chain_cli(proj, existing_frontier, res) and bool((proj.get("policy_json") or {}).get("auto_free_intel", True)):
-        rc = _redis_client()
-        if rc.set(f"ag:autofree:{project_id}:urlscan", "1", nx=True, ex=1800):
-            us_run = store.create_scan_run(project_id, mode="passive_only", trigger_type="manual")
-            free_intel_task.delay(us_run, project_id, "urlscan", "", False)
-            auto_chained.append("urlscan")
-        if rc.set(f"ag:autofree:{project_id}:internetdb", "1", nx=True, ex=1800):
-            idb_run = store.create_scan_run(project_id, mode="passive_only", trigger_type="manual")
-            free_intel_task.delay(idb_run, project_id, "internetdb", "", False)
-            auto_chained.append("internetdb")
+            tools = detect_cli_tools()
+            if tools.get("naabu", {}).get("available") and rc.set(f"ag:autocli:{project_id}:naabu", "1", nx=True, ex=3600):
+                nb_run = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
+                cli_tool_task.delay(nb_run, project_id, "naabu", "", {"ports": "top-1000", "skip_cdn_ips": True, "timeout": 180, "from_auto_cli": True}, True)
+                auto_chained.append("naabu(top-1000)")
+            if tools.get("fingerprintx", {}).get("available") and rc.set(f"ag:autofpx:{project_id}", "1", nx=True, ex=3600):
+                fpx_cands = [
+                    n for n in store.list_nodes(project_id, NodeKind.SERVICE)
+                    if n.get("in_scope")
+                    and n.get("liveness_tier") in ("tcp_only", "unknown")
+                    and (n.get("props") or {}).get("port") not in (None, 0, 80, 443)
+                ]
+                if fpx_cands:
+                    fx_run = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
+                    cli_tool_task.delay(fx_run, project_id, "fingerprintx", "", {"udp": False, "timeout": 90, "from_auto_cli": True}, False)
+                    auto_chained.append("fingerprintx")
+            if tools.get("katana", {}).get("available") and rc.set(f"ag:autocli:{project_id}:katana", "1", nx=True, ex=3600):
+                kt_run = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
+                cli_tool_task.delay(kt_run, project_id, "katana", "", {"depth": 2, "timeout": 120, "from_auto_cli": True}, False)
+                auto_chained.append("katana")
+
+        # 2) Free intel sources (urlscan + internetdb: 2h cooldown; otx_pdns if enabled+keyed: 6h cooldown)
+        if bool(policy.get("auto_free_intel", True)):
+            if rc.set(f"ag:autofree:{project_id}:urlscan", "1", nx=True, ex=7200):
+                us_run = store.create_scan_run(project_id, mode="passive_only", trigger_type="manual")
+                free_intel_task.delay(us_run, project_id, "urlscan", "", False)
+                auto_chained.append("urlscan")
+            if rc.set(f"ag:autofree:{project_id}:internetdb", "1", nx=True, ex=7200):
+                idb_run = store.create_scan_run(project_id, mode="passive_only", trigger_type="manual")
+                free_intel_task.delay(idb_run, project_id, "internetdb", "", False)
+                auto_chained.append("internetdb")
+            otx_src = store.get_source("otx_pdns", redact_creds=False) or {}
+            if otx_src.get("enabled") and str((otx_src.get("credentials_json") or {}).get("api_key") or "").strip():
+                if rc.set(f"ag:autofree:{project_id}:otx_pdns", "1", nx=True, ex=21600):
+                    otx_run = store.create_scan_run(project_id, mode="passive_only", trigger_type="manual")
+                    free_intel_task.delay(otx_run, project_id, "otx_pdns", "", False)
+                    auto_chained.append("otx_pdns")
+
+        # 3) Multi-engine mapping concurrent expansion (24h cooldown, 1 primary root domain = 1 quota/engine/day)
+        if bool(policy.get("auto_multi_mapping", True)):
+            from .plugins.mapping import MAPPING_PLUGINS
+
+            runnable_mapping = [
+                pk for pk in MAPPING_PLUGINS
+                if (s := store.get_source(pk, redact_creds=False))
+                and s.get("enabled")
+                and str((s.get("credentials_json") or {}).get("api_key") or "").strip()
+            ]
+            roots = _project_root_domains_for_intel(store, proj)
+            if runnable_mapping and roots and rc.set(f"ag:automapping:{project_id}", "1", nx=True, ex=86400):
+                mp_run = store.create_scan_run(project_id, mode="passive_only", trigger_type="manual")
+                multi_mapping_task.delay(mp_run, project_id, runnable_mapping, "domain", roots[0], True)
+                auto_chained.append(f"multi_mapping({','.join(runnable_mapping)})")
+
+        # 4) LLM deep triage on newly discovered/unanalyzed high-score services (6h cooldown, skip_analyzed=True)
+        if bool(policy.get("auto_ai_triage", True)):
+            llm_src = store.get_source("llm_triage", redact_creds=False) or {}
+            if llm_src.get("enabled") and str((llm_src.get("credentials_json") or {}).get("api_key") or "").strip():
+                if rc.set(f"ag:autoai:{project_id}", "1", nx=True, ex=21600):
+                    top_n = max(1, min(int(policy.get("auto_ai_triage_top_n") or 10), 30))
+                    ai_run = store.create_scan_run(project_id, mode="passive_only", trigger_type="manual")
+                    store.update_scan_run(ai_run, status=ScanStatus.PENDING, stats={"source": "ai_triage", "top_n": top_n})
+                    ai_triage_task.delay(project_id, top_n, None, True, ai_run)
+                    auto_chained.append(f"ai_triage(top={top_n})")
+
+        # 5) M2: Read-only Host + SNI direct-to-origin verification (12h cooldown)
+        if bool(policy.get("auto_origin_verify", True)) and rc.set(f"ag:autoorigin:{project_id}", "1", nx=True, ex=43200):
+            ov_run = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
+            store.update_scan_run(ov_run, status=ScanStatus.PENDING, stats={"source": "origin_verify"})
+            origin_verify_task.delay(ov_run, project_id, None)
+            auto_chained.append("origin_verify")
     if auto_chained:
         res["auto_chained_cli"] = auto_chained
     return res
 
 
+_AUTO_REENTRY_PREFIXES = (
+    "naabu_",
+    "katana_",
+    "cli_auto_",
+    "mapping_auto_",
+    "urlscan_auto_",
+    "idb_auto_",
+    "otx_auto_",
+    "passive_auto_",
+)
+
+
+def _is_primary_completed_scan(existing_frontier: list[dict[str, Any]], res: dict[str, Any]) -> bool:
+    if res.get("status") != "completed":
+        return False
+    # Prevent infinite loops: never re-chain from runs spawned by auto-chained tool/intel/mapping outputs.
+    if any(str(f.get("trigger_reason") or "").startswith(_AUTO_REENTRY_PREFIXES) for f in (existing_frontier or [])):
+        return False
+    return True
+
+
 def _should_auto_chain_cli(proj: dict[str, Any], existing_frontier: list[dict[str, Any]], res: dict[str, Any]) -> bool:
     if not bool((proj.get("policy_json") or {}).get("auto_cli_tools", True)):
         return False
-    if res.get("status") != "completed":
-        return False
-    # Prevent infinite loops: never re-chain from runs spawned by CLI tool outputs.
-    if any(str(f.get("trigger_reason") or "").startswith(("naabu_", "katana_", "cli_auto_")) for f in (existing_frontier or [])):
-        return False
-    return True
+    return _is_primary_completed_scan(existing_frontier, res)
 
 
 def _passive_in_scope(dom: str, proj: dict[str, Any]) -> bool:
@@ -284,7 +357,7 @@ def passive_expand_task(project_id: str, domain: str, plugin_key: str = "ct_crts
                 added += 1
     queued_run_id = None
     if auto_enqueue and new_in_scope:
-        queued_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="passive_expand")
+        queued_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="import")
         for dom in dict.fromkeys(new_in_scope):
             store.enqueue_frontier(project_id, queued_run_id, "domain", dom, depth=0, priority=7, source_ref=f"{plugin_key}:{domain}", trigger_reason="passive_auto_enqueue")
         run_scan_task.delay(queued_run_id, project_id, "incremental")
@@ -457,7 +530,8 @@ def multi_mapping_task(
             rows = query_mapping_api(pk, queries[pk], credentials=src_row["credentials_json"], config=src_row["config_json"])
             return pk, rows, ""
         except Exception as exc:
-            return pk, [], f"{type(exc).__name__}: {exc}"
+            from .guardrail import redact_secrets
+            return pk, [], redact_secrets(f"{type(exc).__name__}: {exc}")
 
     merged: dict[str, dict[str, Any]] = {}
     per_engine: dict[str, dict[str, Any]] = {}
@@ -525,14 +599,24 @@ def multi_mapping_task(
 
 
 @celery_app.task(name="asset_graph.worker.ai_triage_task")
-def ai_triage_task(project_id: str, top_n: int = 10, node_id: str | None = None) -> dict[str, Any]:
+def ai_triage_task(
+    project_id: str,
+    top_n: int = 10,
+    node_id: str | None = None,
+    skip_analyzed: bool = False,
+    run_id: str | None = None,
+) -> dict[str, Any]:
     """Generate structured AI (or offline heuristic fallback) triage briefs for top representative services."""
     from .export import build_service_context_pack
     from .plugins.ai_triage import analyze_node_with_llm
 
     store = PGAssetStore(RAW_ROOT)
+    if run_id:
+        store.update_scan_run(run_id, status=ScanStatus.RUNNING, started_at=datetime.now(timezone.utc).isoformat(), stats={"source": "ai_triage", "top_n": int(top_n)})
     proj = store.get_project(project_id)
     if not proj:
+        if run_id:
+            store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary="project not found")
         return {"error": "project_not_found"}
 
     all_nodes = store.list_nodes(project_id, include_inferred=True)
@@ -569,25 +653,65 @@ def ai_triage_task(project_id: str, top_n: int = 10, node_id: str | None = None)
             and n.get("is_representative")
             and n.get("liveness_tier") != "unreachable"
         ]
+        if skip_analyzed:
+            svcs = [
+                n for n in svcs
+                if not (isinstance((n.get("props") or {}).get("ai_analysis"), dict) and (n.get("props") or {}).get("ai_analysis", {}).get("mode") == "llm")
+            ]
         svcs.sort(key=lambda x: (-int(x.get("priority_score") or 0), x["canonical_key"]))
         targets = svcs[: max(1, min(int(top_n), 30))]
 
+    llm_cfg = store.get_source("llm_triage", redact_creds=False) or {}
+    llm_base: str | None = None
+    llm_key: str | None = None
+    llm_model: str | None = None
+    if llm_cfg.get("enabled") and str((llm_cfg.get("credentials_json") or {}).get("api_key") or "").strip():
+        llm_key = str((llm_cfg.get("credentials_json") or {}).get("api_key") or "").strip()
+        cfg_j = llm_cfg.get("config_json") or {}
+        llm_base = str(cfg_j.get("api_base") or cfg_j.get("base_url") or "https://api.openai.com/v1").strip()
+        llm_model = str(cfg_j.get("model") or "gpt-4o-mini").strip()
+
     analyzed = 0
     modes: dict[str, int] = {}
-    for n in targets:
-        ctx = build_service_context_pack(
-            n,
-            endpoints=svc_eps.get(n["id"]),
-            c_b_peers=cb_peers.get(n["id"]),
-            env_peers=env_peers.get(n["id"]),
-            owner_peers=owner_peers.get(n["id"]),
-        )
-        brief = analyze_node_with_llm(n["canonical_key"], ctx)
-        store.upsert_node(project_id, NodeKind.SERVICE, n["canonical_key"], props_patch={"ai_analysis": brief})
-        m = str(brief.get("mode") or "heuristic")
-        modes[m] = modes.get(m, 0) + 1
-        analyzed += 1
-    return {"project_id": project_id, "analyzed": analyzed, "modes": modes}
+    try:
+        for n in targets:
+            ctx = build_service_context_pack(
+                n,
+                endpoints=svc_eps.get(n["id"]),
+                c_b_peers=cb_peers.get(n["id"]),
+                env_peers=env_peers.get(n["id"]),
+                owner_peers=owner_peers.get(n["id"]),
+            )
+            brief = analyze_node_with_llm(n["canonical_key"], ctx, api_base=llm_base, api_key=llm_key, model=llm_model)
+            store.upsert_node(project_id, NodeKind.SERVICE, n["canonical_key"], props_patch={"ai_analysis": brief})
+            m = str(brief.get("mode") or "heuristic")
+            if m == "llm":
+                try:
+                    store.record_source_usage("llm_triage", 1)
+                except Exception:
+                    pass
+            modes[m] = modes.get(m, 0) + 1
+            analyzed += 1
+    except Exception as exc:
+        if run_id:
+            store.update_scan_run(
+                run_id,
+                status=ScanStatus.FAILED,
+                finished_at=datetime.now(timezone.utc).isoformat(),
+                stats={"source": "ai_triage", "analyzed": analyzed, "modes": modes, "skip_analyzed": bool(skip_analyzed)},
+                error_summary=f"{type(exc).__name__}: {exc}"[:500],
+            )
+        raise
+    # Release auto-ai cooldown if nothing was analyzed yet (e.g. fired before naabu/mapping found alive HTTP services).
+    if analyzed == 0 and not node_id:
+        try:
+            _redis_client().delete(f"ag:autoai:{project_id}")
+        except Exception:
+            pass
+    out = {"source": "ai_triage", "project_id": project_id, "analyzed": analyzed, "modes": modes, "skip_analyzed": bool(skip_analyzed)}
+    if run_id:
+        store.update_scan_run(run_id, status=ScanStatus.COMPLETED, finished_at=datetime.now(timezone.utc).isoformat(), stats=out)
+    return out
 
 
 @celery_app.task(name="asset_graph.worker.recorrelate_task")
@@ -687,7 +811,36 @@ def scheduler_tick_task() -> dict[str, Any]:
         run_id = store.create_scan_run(proj["id"], mode="incremental", trigger_type="scheduled")
         run_scan_task.delay(run_id, proj["id"], "incremental")
         triggered.append(proj["name"])
-    return {"triggered": triggered}
+    reaped: list[str] = []
+    try:
+        from datetime import timedelta
+        from .db.pg_models import FrontierItem, ScanRun
+        from sqlalchemy import select, update
+
+        cutoff_run = now - timedelta(minutes=90)
+        cutoff_pend = now - timedelta(minutes=60)
+        with store._session() as s:
+            stale_rows = s.execute(
+                select(ScanRun).where(
+                    ((ScanRun.status == "running") & (ScanRun.started_at < cutoff_run))
+                    | ((ScanRun.status == "pending") & (ScanRun.created_at < cutoff_pend))
+                )
+            ).scalars().all()
+            for r in stale_rows:
+                r.status = "failed"
+                r.finished_at = now
+                r.error_summary = (r.error_summary or "") + " [reaped: stale run timeout]"
+                s.execute(
+                    update(FrontierItem)
+                    .where(FrontierItem.scan_run_id == r.id, FrontierItem.status == "running")
+                    .values(status="pending")
+                )
+                reaped.append(str(r.id))
+            if stale_rows:
+                s.commit()
+    except Exception:
+        pass
+    return {"triggered": triggered, "reaped": reaped}
 
 
 @celery_app.task(name="asset_graph.worker.gc_raw_task")
@@ -749,19 +902,23 @@ def cli_tool_task(
                 run_scan_task.delay(queued_run_id, project_id, "incremental")
             stats = {"tool": "subfinder", "domain": base, "hits": len(res["hits"]), "added": added, "queued_run_id": queued_run_id, "queued_domains": len(new_in_scope) if queued_run_id else 0}
         elif tool == "naabu":
-            if target.strip():
-                raw_targets = [x.strip() for x in target.replace(",", "\n").splitlines() if x.strip()]
-            else:
-                dom_nodes = [n["canonical_key"] for n in store.list_nodes(project_id, NodeKind.DOMAIN) if n.get("in_scope")]
-                raw_targets = dom_nodes[:80]
-            resolver = make_dns_resolver((proj.get("policy_json") or {}).get("doh_url"))
-            ports = str(opts.get("ports") or "top-100")
-            rate = max(10, min(max_qps * 10, 200))
             known_cdn_ips = {
                 n["canonical_key"]
                 for n in store.list_nodes(project_id, NodeKind.IP)
                 if (n.get("props") or {}).get("cdn_waf_vendor")
             }
+            if target.strip():
+                raw_targets = [x.strip() for x in target.replace(",", "\n").splitlines() if x.strip()]
+            else:
+                dom_nodes = [n["canonical_key"] for n in store.list_nodes(project_id, NodeKind.DOMAIN) if n.get("in_scope")][:60]
+                non_cdn_ip_nodes = [
+                    n["canonical_key"] for n in store.list_nodes(project_id, NodeKind.IP)
+                    if n.get("in_scope") and n["canonical_key"] not in known_cdn_ips
+                ][:30]
+                raw_targets = list(dict.fromkeys(dom_nodes + non_cdn_ip_nodes))
+            resolver = make_dns_resolver((proj.get("policy_json") or {}).get("doh_url"))
+            ports = str(opts.get("ports") or "top-100")
+            rate = max(10, min(max_qps * 10, 200))
             eff_timeout = int(opts.get("timeout") or (300 if ports.strip().lower() in ("full", "all", "1-65535", "-") else 180))
             res = run_naabu(
                 raw_targets, ports=ports, rate=rate, timeout=eff_timeout,
@@ -785,7 +942,18 @@ def cli_tool_task(
                 for svc_url in dict.fromkeys(new_svcs):
                     store.enqueue_frontier(project_id, queued_run_id, "service", svc_url, depth=0, priority=8, source_ref=f"naabu:{ports}", trigger_reason="naabu_auto_enqueue")
                 run_scan_task.delay(queued_run_id, project_id, "incremental")
-            stats = {"tool": "naabu", "ports": ports, "scanned_ips": res.get("scanned_ips", 0), "skipped_cdn_ips": res.get("skipped_cdn_ips", []), "hits": len(res["hits"]), "added": added, "queued_run_id": queued_run_id}
+            fpx_targets = list(dict.fromkeys(
+                f"{h['ip']}:{h['port']}" for h in res["hits"]
+                if int(h.get("port") or 0) not in (0, 80, 443)
+            ))[:50]
+            fpx_run_id: str | None = None
+            if fpx_targets and bool((proj.get("policy_json") or {}).get("auto_cli_tools", True)):
+                from .plugins.cli_scanners import detect_cli_tools
+
+                if detect_cli_tools().get("fingerprintx", {}).get("available") and _redis_client().set(f"ag:autofpx:{project_id}", "1", nx=True, ex=1800):
+                    fpx_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
+                    cli_tool_task.delay(fpx_run_id, project_id, "fingerprintx", ",".join(fpx_targets), {"udp": False, "timeout": 90, "from_auto_cli": True}, False)
+            stats = {"tool": "naabu", "ports": ports, "scanned_ips": res.get("scanned_ips", 0), "skipped_cdn_ips": res.get("skipped_cdn_ips", []), "hits": len(res["hits"]), "added": added, "queued_run_id": queued_run_id, "chained_fingerprintx_run_id": fpx_run_id}
         elif tool == "katana":
             if target.strip():
                 seed_urls = [x.strip() for x in target.replace(",", "\n").splitlines() if x.strip()]
@@ -878,42 +1046,141 @@ def cli_tool_task(
                 recorrelate_task.delay(project_id)
             stats = {"tool": "udp", "ports": res["ports"], "scanned_ips": res["scanned_ips"], "hits": len(res["hits"]), "added": added}
         elif tool == "fingerprintx":
+            from urllib.parse import urlsplit
+            from .models import normalize_ip
             from .plugins.cli_scanners import run_fingerprintx
 
-            if target.strip():
-                raw_targets = [x.strip() for x in target.replace(",", "\n").splitlines() if x.strip()]
-            else:
-                raw_targets = [
-                    f"{(n.get('props') or {}).get('host') or n['canonical_key']}:{(n.get('props') or {}).get('port')}"
-                    for n in store.list_nodes(project_id, NodeKind.SERVICE)
-                    if n.get("in_scope") and n.get("liveness_tier") in ("tcp_only", "unknown") and (n.get("props") or {}).get("port")
-                ][:80]
-            res = run_fingerprintx(raw_targets, udp=bool(opts.get("udp", True)), timeout=int(opts.get("timeout") or 120))
-            for h in res["hits"]:
-                ip_st = guard.classify_ip(h["ip"])
-                if ip_st != ScopeStatus.IN_SCOPE:
+            resolver = make_dns_resolver((proj.get("policy_json") or {}).get("doh_url"))
+            # Map (ip, port) -> existing in-scope service node so fingerprintx enriches domain nodes instead of duplicating IP URLs.
+            ip_port_map: dict[tuple[str, int], dict[str, Any]] = {}
+            all_svcs = store.list_nodes(project_id, NodeKind.SERVICE)
+            for n in all_svcs:
+                if not n.get("in_scope"):
                     continue
-                ip_id, _ = store.upsert_node(project_id, NodeKind.IP, h["ip"], scope_status=ip_st, source="fingerprintx", props_patch={"subnet_24": ip_subnet_24(h["ip"])})
-                svc_id, created = store.upsert_node(
-                    project_id, NodeKind.SERVICE, h["service_url"],
-                    protocol=h["transport"], scope_status=ip_st, source="fingerprintx",
-                    liveness_tier="tcp_only" if h["proto"] not in ("http", "https") else None,
-                    asset_category="unknown_edge" if h["proto"] not in ("http", "https") else None,
-                    props_patch={"host": h["host"], "port": h["port"], "tcp_proto": h["proto"], "tcp_banner": h.get("version", "")},
-                )
+                pr = n.get("props") or {}
+                try:
+                    pt = int(pr.get("port") or 0)
+                except (TypeError, ValueError):
+                    pt = 0
+                if pt <= 0:
+                    continue
+                ip_val = normalize_ip(str(pr.get("ip") or ""))
+                if ip_val:
+                    ip_port_map.setdefault((ip_val, pt), n)
+
+            raw_targets: list[str] = []
+            if target.strip():
+                cand_list = [x.strip() for x in target.replace(",", "\n").splitlines() if x.strip()]
+                for c in cand_list[:80]:
+                    if ":" not in c:
+                        continue
+                    hp, pp = c.rsplit(":", 1)
+                    hp = hp.strip("[]")
+                    if not pp.isdigit():
+                        continue
+                    if normalize_ip(hp):
+                        raw_targets.append(f"{hp}:{pp}")
+                    else:
+                        ips = resolver(hp)
+                        if ips:
+                            raw_targets.append(f"{ips[0]}:{pp}")
+            else:
+                # Prioritize non-80/443 tcp_only / unknown services first.
+                cands = [
+                    n for n in all_svcs
+                    if n.get("in_scope") and n.get("liveness_tier") in ("tcp_only", "unknown")
+                ]
+                cands.sort(key=lambda n: (0 if int((n.get("props") or {}).get("port") or 0) not in (0, 80, 443) else 1, -int(n.get("priority_score") or 0)))
+                for n in cands[:60]:
+                    pr = n.get("props") or {}
+                    try:
+                        pt = int(pr.get("port") or 0)
+                    except (TypeError, ValueError):
+                        pt = 0
+                    if pt <= 0:
+                        continue
+                    host_val = str(pr.get("host") or urlsplit(n["canonical_key"]).hostname or "").strip()
+                    ip_val = normalize_ip(str(pr.get("ip") or ""))
+                    if not ip_val and host_val:
+                        ips = resolver(host_val)
+                        ip_val = ips[0] if ips else ""
+                    if ip_val:
+                        ip_port_map.setdefault((ip_val, pt), n)
+                        ip_fmt = f"[{ip_val}]" if ":" in ip_val else ip_val
+                        raw_targets.append(f"{ip_fmt}:{pt}")
+            raw_targets = list(dict.fromkeys(raw_targets))
+            res = run_fingerprintx(raw_targets, udp=bool(opts.get("udp", False)), timeout=int(opts.get("timeout") or 90))
+            updated = 0
+            for h in res["hits"]:
+                ip_val = h["ip"]
+                pt = int(h["port"])
+                ip_st = guard.classify_ip(ip_val)
+                if ip_st == ScopeStatus.DENIED:
+                    continue
+                existing = ip_port_map.get((ip_val, pt))
+                if not existing and ip_st != ScopeStatus.IN_SCOPE:
+                    continue
+                ip_id, _ = store.upsert_node(project_id, NodeKind.IP, ip_val, scope_status=ScopeStatus.IN_SCOPE if existing else ip_st, source="fingerprintx", props_patch={"subnet_24": ip_subnet_24(ip_val)})
+                patch: dict[str, Any] = {
+                    "ip": ip_val,
+                    "port": pt,
+                    "tcp_proto": h["proto"],
+                }
+                if h.get("version"):
+                    patch["tcp_banner"] = h["version"]
+                if h.get("status_code") is not None:
+                    patch["http_status"] = h["status_code"]
+                if h.get("technologies"):
+                    patch["tech"] = h["technologies"]
+                if h.get("cpes"):
+                    patch["cpes"] = h["cpes"]
+                if h.get("server"):
+                    patch["server"] = h["server"]
+                if h.get("csp_hint"):
+                    patch["csp_hint"] = h["csp_hint"]
+                new_tier: LivenessTier | None = None
+                if h["proto"] in ("http", "https"):
+                    sc = h.get("status_code")
+                    if sc is not None and 200 <= sc < 400:
+                        new_tier = LivenessTier.BIZ_ALIVE
+                    elif sc in (401, 403):
+                        new_tier = LivenessTier.AUTH_GATED
+                    elif sc is not None:
+                        new_tier = LivenessTier.HTTP_ERR_OR_BLANK
+                else:
+                    new_tier = LivenessTier.TCP_ONLY
+                if existing:
+                    target_key = existing["canonical_key"]
+                    patch["host"] = str((existing.get("props") or {}).get("host") or urlsplit(target_key).hostname or ip_val)
+                    svc_id, created = store.upsert_node(
+                        project_id, NodeKind.SERVICE, target_key,
+                        scope_status=ScopeStatus.IN_SCOPE, source="fingerprintx",
+                        liveness_tier=new_tier,
+                        props_patch=patch,
+                    )
+                    updated += 1
+                else:
+                    patch["host"] = h["host"]
+                    svc_id, created = store.upsert_node(
+                        project_id, NodeKind.SERVICE, h["service_url"],
+                        protocol=h["transport"], scope_status=ip_st, source="fingerprintx",
+                        liveness_tier=new_tier or LivenessTier.TCP_ONLY,
+                        asset_category=AssetCategory.UNKNOWN_EDGE if h["proto"] not in ("http", "https") else None,
+                        props_patch=patch,
+                    )
+                    if created:
+                        added += 1
                 store.upsert_edge(project_id, ip_id, svc_id, EdgeRel.SERVES, "fingerprintx", f"fingerprintx:{h['proto']}")
-                if created:
-                    added += 1
-            if added > 0:
+            if res["hits"]:
                 recorrelate_task.delay(project_id)
-            stats = {"tool": "fingerprintx", "scanned_targets": res.get("scanned_targets", 0), "hits": len(res["hits"]), "added": added}
+            stats = {"tool": "fingerprintx", "scanned_targets": res.get("scanned_targets", 0), "hits": len(res["hits"]), "added": added, "updated": updated}
         elif tool == "gau":
             from .plugins.cli_scanners import run_gau
 
             base = normalize_domain(target) if target.strip() else (_project_root_domains_for_intel(store, proj) or [""])[0]
             if not base:
                 raise ValueError("gau requires a root domain")
-            res = run_gau(base, timeout=int(opts.get("timeout") or 120))
+            res = run_gau(base, providers=str(opts.get("providers") or "wayback,otx,urlscan"), timeout=int(opts.get("timeout") or 120))
             js_added = 0
             legacy_added = 0
             for h in res["hits"]:
@@ -953,7 +1220,15 @@ def cli_tool_task(
                     n["canonical_key"] for n in store.list_nodes(project_id, NodeKind.SERVICE)
                     if n.get("in_scope") and not str(n["canonical_key"]).startswith(("udp://", "tcp://"))
                 ][:80]
-            res = run_httpx(raw_urls, rate_limit=max_qps, timeout=int(opts.get("timeout") or 120))
+            resolver = make_dns_resolver((proj.get("policy_json") or {}).get("doh_url"))
+            res = run_httpx(
+                raw_urls,
+                method=str(opts.get("method") or "GET"),
+                rate_limit=max_qps,
+                timeout=int(opts.get("timeout") or 120),
+                resolver=resolver,
+                allow_private_ips=bool(proj.get("allow_private_ips")),
+            )
             for h in res["hits"]:
                 st = guard.classify_url(h["service_url"])
                 if st != ScopeStatus.IN_SCOPE:
@@ -969,6 +1244,10 @@ def cli_tool_task(
                     patch["allow_methods"] = h["allow_methods"]
                 if h.get("favicon_mmh3"):
                     patch["favicon_mmh3"] = h["favicon_mmh3"]
+                if h.get("ip"):
+                    patch["ip"] = h["ip"]
+                if h.get("cdn_name"):
+                    patch["cdn_waf_vendor"] = h["cdn_name"]
                 _, created = store.upsert_node(project_id, NodeKind.SERVICE, h["service_url"], scope_status=st, source="httpx", props_patch=patch)
                 if created:
                     added += 1
@@ -993,17 +1272,23 @@ def _project_root_domains_for_intel(store: PGAssetStore, proj: dict[str, Any], e
             if d and d not in out:
                 out.append(d)
         return out
-    roots: list[str] = []
+    raw_roots: list[str] = []
     for h in (proj.get("allowed_hosts") or []):
         s = str(h).strip()
         if s.startswith("*."):
             d = normalize_domain(s[2:])
-            if d and d not in roots:
-                roots.append(d)
+            if d and d not in raw_roots:
+                raw_roots.append(d)
         elif s and not s.startswith(("http://", "https://")):
             d = normalize_domain(s)
-            if d and "." in d and d not in roots:
-                roots.append(d)
+            if d and "." in d and d not in raw_roots:
+                raw_roots.append(d)
+    raw_roots.sort(key=len)
+    roots: list[str] = []
+    for d in raw_roots:
+        if any(d == r or d.endswith("." + r) for r in roots):
+            continue
+        roots.append(d)
     if not roots:
         for n in store.list_nodes(proj["id"], NodeKind.DOMAIN):
             if n.get("in_scope"):
@@ -1059,6 +1344,10 @@ def free_intel_task(
 
     try:
         if src == "internetdb":
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            from datetime import timedelta
+
+            skipped_recent = 0
             if target.strip():
                 ips = []
                 for tok in target.replace(",", "\n").split():
@@ -1066,11 +1355,23 @@ def free_intel_task(
                     if ip_n and _is_public_ip(ip_n) and ip_n not in ips:
                         ips.append(ip_n)
             else:
-                ips = [
-                    n["canonical_key"]
-                    for n in store.list_nodes(project_id, NodeKind.IP)
-                    if _is_public_ip(n["canonical_key"])
-                ][:60]
+                cutoff_dt = datetime.now(timezone.utc) - timedelta(hours=24)
+                ips = []
+                for n in store.list_nodes(project_id, NodeKind.IP):
+                    ip_k = n["canonical_key"]
+                    if not _is_public_ip(ip_k):
+                        continue
+                    ts_raw = str((n.get("props") or {}).get("internetdb_updated_at") or "").strip()
+                    if ts_raw:
+                        try:
+                            if datetime.fromisoformat(ts_raw.replace("Z", "+00:00")) >= cutoff_dt:
+                                skipped_recent += 1
+                                continue
+                        except ValueError:
+                            pass
+                    ips.append(ip_k)
+                    if len(ips) >= 60:
+                        break
             enriched = 0
             cdn_ips: list[str] = []
             non_cdn_ips: list[str] = []
@@ -1078,13 +1379,24 @@ def free_intel_task(
             new_svcs: list[str] = []
             new_doms = 0
             errors: list[str] = []
-            for idx, ip in enumerate(ips):
-                if idx > 0:
-                    time.sleep(0.2)
+            now_iso = datetime.now(timezone.utc).isoformat()
+
+            def _fetch_idb(ip_val: str) -> tuple[str, dict[str, Any] | None, str]:
                 try:
-                    info = query_shodan_internetdb(ip, timeout=8.0)
+                    return ip_val, query_shodan_internetdb(ip_val, timeout=6.0), ""
                 except Exception as exc:
-                    errors.append(f"{ip}: {type(exc).__name__}")
+                    return ip_val, None, type(exc).__name__
+
+            idb_results: list[tuple[str, dict[str, Any] | None, str]] = []
+            if ips:
+                with ThreadPoolExecutor(max_workers=min(4, len(ips))) as pool:
+                    futs = [pool.submit(_fetch_idb, ip) for ip in ips]
+                    for fut in as_completed(futs):
+                        idb_results.append(fut.result())
+
+            for ip, info, err in idb_results:
+                if err:
+                    errors.append(f"{ip}: {err}")
                     continue
                 if not info:
                     continue
@@ -1096,6 +1408,7 @@ def free_intel_task(
                     "internetdb_tags": info.get("tags") or [],
                     "internetdb_cpes": info.get("cpes") or [],
                     "internetdb_vulns": info.get("vulns") or [],
+                    "internetdb_updated_at": now_iso,
                 }
                 if vendor:
                     props_patch["cdn_waf_vendor"] = vendor
@@ -1323,3 +1636,260 @@ def free_intel_task(
     except Exception as exc:
         store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary=f"{type(exc).__name__}: {exc}")
         return {"source": src, "error": str(exc)}
+
+
+_GENERIC_PIVOT_TITLES = (
+    "404", "403", "502", "503", "nginx", "apache", "iis", "openresty",
+    "welcome", "login", "sign in", "登录", "管理后台", "首页", "index", "home",
+    "just a moment", "attention required", "error", "redirect",
+)
+
+
+def build_pivot_candidates(store: PGAssetStore, project_id: str, limit: int = 12) -> list[dict[str, Any]]:
+    """M3: Select high-discriminability non-blacklisted favicon/title/custom_sig pivot candidates."""
+    from .plugins.mapping import build_mapping_queries
+
+    all_nodes = store.list_nodes(project_id)
+    svcs = [
+        n for n in all_nodes
+        if n["kind"] == NodeKind.SERVICE.value
+        and n.get("in_scope")
+        and n.get("is_representative")
+        and n.get("liveness_tier") in ("biz_alive", "auth_gated")
+    ]
+    svcs.sort(key=lambda x: (-int(x.get("priority_score") or 0), x["canonical_key"]))
+    seen_val: set[tuple[str, str]] = set()
+    cands: list[dict[str, Any]] = []
+    for n in svcs:
+        props = n.get("props") or {}
+        fav = str(props.get("favicon_mmh3") or "").strip()
+        fav_sha = str(props.get("favicon_sha256") or "").strip()
+        if fav and fav not in ("0", "-0") and not store.is_blacklisted_fingerprint("favicon_mmh3", fav) and not (
+            fav_sha and store.is_blacklisted_fingerprint("favicon_sha256", fav_sha)
+        ):
+            key = ("favicon", fav)
+            if key not in seen_val:
+                seen_val.add(key)
+                cands.append({
+                    "intent_type": "favicon",
+                    "value": fav,
+                    "source_url": n["canonical_key"],
+                    "reason": f"favicon_mmh3={fav}",
+                    "score": int(n.get("priority_score") or 0) + 20,
+                    "queries": build_mapping_queries("favicon", fav),
+                })
+        title = str(props.get("title") or "").strip()
+        tl = title.lower()
+        if len(title) >= 6 and not any(g in tl for g in _GENERIC_PIVOT_TITLES):
+            key = ("title", title)
+            if key not in seen_val:
+                seen_val.add(key)
+                cands.append({
+                    "intent_type": "title",
+                    "value": title[:80],
+                    "source_url": n["canonical_key"],
+                    "reason": f"unique_title={title[:40]}",
+                    "score": int(n.get("priority_score") or 0) + 10,
+                    "queries": build_mapping_queries("title", title[:80]),
+                })
+        if len(cands) >= limit * 2:
+            break
+    cands.sort(key=lambda x: (-x["score"], x["intent_type"], x["value"]))
+    return cands[:limit]
+
+
+@celery_app.task(name="asset_graph.worker.origin_verify_task")
+def origin_verify_task(run_id: str, project_id: str, domain: str | None = None, max_pairs: int = 40) -> dict[str, Any]:
+    """M2: Verify historical / same-cert non-CDN candidate IPs directly using Host + TLS SNI."""
+    from urllib.parse import urlsplit
+    from .models import normalize_ip
+    from .plugins.free_intel import is_known_cdn_ip
+    from .plugins.origin_verifier import verify_origin_candidate
+
+    store = PGAssetStore(RAW_ROOT)
+    proj = store.get_project(project_id)
+    if not proj:
+        store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary="project not found")
+        return {"error": "project_not_found"}
+    store.update_scan_run(run_id, status=ScanStatus.RUNNING, started_at=datetime.now(timezone.utc).isoformat(), stats={"source": "origin_verify"})
+
+    all_nodes = store.list_nodes(project_id, include_inferred=True)
+    by_id = {n["id"]: n for n in all_nodes}
+    edges = store.list_edges(project_id)
+
+    # Map domain -> service baseline (best alive service on that domain)
+    svc_by_host: dict[str, dict[str, Any]] = {}
+    certs_by_svc: dict[str, str] = {}
+    for e in edges:
+        if e.get("rel") == "presents_cert":
+            cn = by_id.get(e["dst_id"])
+            if cn and cn.get("kind") == NodeKind.CERT.value:
+                certs_by_svc[e["src_id"]] = str((cn.get("props") or {}).get("sha256") or "")
+    for n in all_nodes:
+        if n["kind"] != NodeKind.SERVICE.value or not n.get("in_scope"):
+            continue
+        h = normalize_domain(urlsplit(n["canonical_key"]).hostname or "")
+        if not h:
+            continue
+        cur = svc_by_host.get(h)
+        if not cur or int(n.get("priority_score") or 0) > int(cur.get("priority_score") or 0):
+            svc_by_host[h] = n
+
+    # Gather (domain, candidate_ip, port, scheme) pairs from RESOLVES_TO_HIST + edge_side_site same-cert IPs
+    pairs: list[tuple[str, str, int, str, str]] = []
+    seen_pairs: set[tuple[str, str, int]] = set()
+    target_dom = normalize_domain(domain or "")
+    for e in edges:
+        if e.get("rel") != "resolves_to_hist":
+            continue
+        dn, ipn = by_id.get(e["src_id"]), by_id.get(e["dst_id"])
+        if not dn or not ipn or dn["kind"] != NodeKind.DOMAIN.value or ipn["kind"] != NodeKind.IP.value:
+            continue
+        dom = normalize_domain(dn["canonical_key"])
+        ip = normalize_ip(ipn["canonical_key"])
+        if not dom or not ip or (target_dom and dom != target_dom):
+            continue
+        if is_known_cdn_ip(ip) or (ipn.get("props") or {}).get("cdn_waf_vendor"):
+            continue
+        if (dom, ip, 443) not in seen_pairs:
+            seen_pairs.add((dom, ip, 443))
+            pairs.append((dom, ip, 443, "https", dn["id"]))
+
+    # Also test top non-CDN detached edge IPs against the project's primary root domain
+    if not target_dom:
+        roots = _project_root_domains_for_intel(store, proj)
+        if roots:
+            primary_dom = roots[0]
+            pd_node = store.get_node_by_key(project_id, NodeKind.DOMAIN, primary_dom)
+            if pd_node:
+                for n in all_nodes:
+                    if n["kind"] != NodeKind.SERVICE.value or n.get("in_scope"):
+                        continue
+                    pr = n.get("props") or {}
+                    if not (pr.get("mapping_sources") or "cert=" in str(pr.get("pivot_query") or "")):
+                        continue
+                    ip = normalize_ip(str(pr.get("ip") or ""))
+                    if not ip or is_known_cdn_ip(ip):
+                        continue
+                    pt = int(pr.get("port") or 443)
+                    sch = urlsplit(n["canonical_key"]).scheme or ("https" if pt in (443, 8443) else "http")
+                    if (primary_dom, ip, pt) not in seen_pairs:
+                        seen_pairs.add((primary_dom, ip, pt))
+                        pairs.append((primary_dom, ip, pt, sch, pd_node["id"]))
+
+    checked = 0
+    verified = 0
+    probable = 0
+    allow_priv = bool(proj.get("allow_private_ips"))
+    verify_tls = bool(proj.get("verify_tls"))
+    for dom, ip, pt, sch, dom_id in pairs[: max(1, min(int(max_pairs), 60))]:
+        svc = svc_by_host.get(dom)
+        baseline = None
+        if svc:
+            sp = svc.get("props") or {}
+            baseline = {
+                "http_status": sp.get("http_status"),
+                "title": sp.get("title"),
+                "skeleton_hash": sp.get("skeleton_hash"),
+                "cert_sha256": certs_by_svc.get(svc["id"], ""),
+                "body_len": int(sp.get("body_len") or 0),
+            }
+        vr = verify_origin_candidate(
+            dom, ip, pt, scheme=sch, baseline=baseline,
+            verify_tls=verify_tls, timeout=5.0, allow_private_ips=allow_priv,
+        )
+        checked += 1
+        if vr["verdict"] in ("verified_origin", "probable_origin"):
+            ip_id, _ = store.upsert_node(
+                project_id, NodeKind.IP, ip,
+                scope_status=ScopeStatus.OUT_OF_SCOPE_CLUE, source="origin_verify",
+                props_patch={"subnet_24": ip_subnet_24(ip)},
+            )
+            store.upsert_edge(
+                project_id, dom_id, ip_id, EdgeRel.ORIGIN_CANDIDATE,
+                "origin_verify", f"host_sni:{','.join(vr['reasons'])}",
+                confidence=int(vr["confidence"]),
+            )
+            if vr["verdict"] == "verified_origin":
+                verified += 1
+                store.record_change(
+                    project_id, run_id, dom_id, f"{run_id}:{dom}:verified_origin:{ip}:{pt}",
+                    ChangeType.ORIGIN_CANDIDATE_FOUND, ChangeSeverity.CRITICAL_SIGNAL,
+                    f"已直连校验确认疑似源站 {dom} -> {ip}:{pt}（置信度 {vr['confidence']}）",
+                    vr,
+                )
+            else:
+                probable += 1
+            if svc:
+                cur_vo = list((svc.get("props") or {}).get("verified_origins") or [])
+                if not any(x.get("ip") == ip and int(x.get("port") or 0) == pt for x in cur_vo if isinstance(x, dict)):
+                    cur_vo.append({
+                        "ip": ip, "port": pt, "verdict": vr["verdict"],
+                        "confidence": vr["confidence"], "reasons": vr["reasons"], "checked_at": vr["checked_at"],
+                    })
+                    store.upsert_node(project_id, NodeKind.SERVICE, svc["canonical_key"], props_patch={"verified_origins": cur_vo[:10]})
+    stats = {"source": "origin_verify", "candidates": len(pairs), "checked": checked, "verified": verified, "probable": probable}
+    store.update_scan_run(run_id, status=ScanStatus.COMPLETED, finished_at=datetime.now(timezone.utc).isoformat(), stats=stats)
+    if verified or probable:
+        recorrelate_task.delay(project_id)
+    return stats
+
+
+@celery_app.task(name="asset_graph.worker.console_harvest_task")
+def console_harvest_task(run_id: str, project_id: str, max_services: int = 15) -> dict[str, Any]:
+    """M4: Run read-only console inventory harvesting against identified console/registry/API-doc services."""
+    from .plugins.console_harvester import harvest_console_inventory
+    from .probe import make_dns_resolver
+
+    store = PGAssetStore(RAW_ROOT)
+    proj = store.get_project(project_id)
+    if not proj:
+        store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary="project not found")
+        return {"error": "project_not_found"}
+    store.update_scan_run(run_id, status=ScanStatus.RUNNING, started_at=datetime.now(timezone.utc).isoformat(), stats={"source": "console_harvest"})
+
+    guard = AssetScopeGuard(_scope_from_project(proj))
+    resolver = make_dns_resolver((proj.get("policy_json") or {}).get("doh_url"))
+    console_cats = {"ops_console", "monitoring_apm", "registry_config", "mq_console", "cicd", "debug_metrics", "api_gateway", "api_doc"}
+    console_kw = ("nacos", "consul", "prometheus", "grafana", "kibana", "rabbitmq", "swagger", "openapi", "yapi", "eureka", "actuator", "trellix", "jenkins")
+
+    cands = []
+    for n in store.list_nodes(project_id, NodeKind.SERVICE):
+        if not n.get("in_scope") or n.get("liveness_tier") not in ("biz_alive", "auth_gated"):
+            continue
+        pr = n.get("props") or {}
+        blob = " ".join([
+            str(n.get("asset_category") or ""),
+            " ".join(str(t) for t in (pr.get("tech") or [])),
+            str(pr.get("tcp_banner") or ""),
+            str(pr.get("csp_hint") or ""),
+            str(pr.get("title") or ""),
+        ]).lower()
+        if n.get("asset_category") in console_cats or any(kw in blob for kw in console_kw):
+            cands.append(n)
+    cands.sort(key=lambda x: -int(x.get("priority_score") or 0))
+
+    harvested = 0
+    total_items = 0
+    for n in cands[: max(1, min(int(max_services), 30))]:
+        pr = n.get("props") or {}
+        techs = list(pr.get("tech") or [])
+        if any(k in str(pr.get("csp_hint") or "").lower() for k in ("trellix",)):
+            techs.append("trellix")
+        if any(k in n["canonical_key"].lower() for k in ("consul", "nacos", "grafana", "kibana", "swagger")):
+            techs.append(n["canonical_key"].lower())
+        res = harvest_console_inventory(n["canonical_key"], techs, guard=guard, resolver=resolver)
+        if res.get("total_items", 0) > 0:
+            harvested += 1
+            total_items += int(res["total_items"])
+            store.upsert_node(
+                project_id, NodeKind.SERVICE, n["canonical_key"],
+                props_patch={
+                    "console_harvest_sources": res.get("harvested_sources") or [],
+                    "console_harvest_count": int(res["total_items"]),
+                    "internal_service_hints": list(res.get("domains") or [])[:40] + list(res.get("ips") or [])[:20],
+                },
+            )
+    stats = {"source": "console_harvest", "scanned": min(len(cands), max_services), "harvested": harvested, "total_items": total_items}
+    store.update_scan_run(run_id, status=ScanStatus.COMPLETED, finished_at=datetime.now(timezone.utc).isoformat(), stats=stats)
+    return stats

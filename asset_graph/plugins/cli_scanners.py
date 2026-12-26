@@ -64,19 +64,31 @@ def _is_forbidden_ip(ip_str: str) -> bool:
 
 
 def _run_bounded(cmd: list[str], *, timeout: int = 120) -> tuple[int, str, str]:
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=max(5, int(timeout)),
-        check=False,
-    )
-    stdout = proc.stdout or ""
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=max(5, int(timeout)),
+            check=False,
+        )
+        stdout = proc.stdout or ""
+        stderr = proc.stderr or ""
+        rc = proc.returncode
+    except subprocess.TimeoutExpired as exc:
+        raw_out = exc.stdout or ""
+        if isinstance(raw_out, bytes):
+            raw_out = raw_out.decode("utf-8", errors="replace")
+        raw_err = exc.stderr or ""
+        if isinstance(raw_err, bytes):
+            raw_err = raw_err.decode("utf-8", errors="replace")
+        stdout = raw_out
+        stderr = f"{raw_err}\n[timeout_partial after {timeout}s]"
+        rc = -1
     if len(stdout) > _MAX_STDOUT_BYTES:
         stdout = stdout[:_MAX_STDOUT_BYTES]
-    stderr = (proc.stderr or "")[-2000:]
-    return proc.returncode, stdout, stderr
+    return rc, stdout, stderr[-2000:]
 
 
 def parse_subfinder_jsonl(raw_out: str, base_domain: str, *, max_results: int = 500) -> list[dict[str, Any]]:
@@ -310,7 +322,7 @@ def run_katana(
         return {"tool": "katana", "hits": [], "returncode": 0, "stderr": "no valid urls"}
     eff_depth = max(1, min(int(depth), 3))
     eff_rl = max(1, min(int(rate_limit), 50))
-    ct_sec = max(15, int(timeout) - 10)
+    ct_sec = max(15, int(timeout) - 25)
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
         tf.write("\n".join(clean_urls) + "\n")
         list_path = tf.name
@@ -513,6 +525,31 @@ def parse_fingerprintx_jsonl(raw_out: str, *, max_results: int = 500) -> list[di
             svc_url, _, _, _ = normalize_service_url(f"{proto}://{host or host_fmt}:{port}")
         else:
             svc_url = f"{transport}://{host_fmt}:{port}"
+        raw_ver = str(meta.get("version") or obj.get("version") or "").strip()
+        if raw_ver.lower() == "undefined":
+            raw_ver = ""
+        techs = [str(t) for t in (meta.get("technologies") or []) if t] if isinstance(meta.get("technologies"), list) else []
+        cpes = [str(x) for x in (meta.get("cpes") or []) if x] if isinstance(meta.get("cpes"), list) else []
+        status_code = meta.get("statusCode")
+        try:
+            status_code = int(status_code) if status_code is not None else None
+        except (TypeError, ValueError):
+            status_code = None
+        rh = meta.get("responseHeaders") if isinstance(meta.get("responseHeaders"), dict) else {}
+        server_hdr = ""
+        for k, v in rh.items():
+            if str(k).lower() == "server":
+                sv = v[0] if isinstance(v, list) and v else v
+                if sv and str(sv).strip().lower() != "undefined":
+                    server_hdr = str(sv).strip()[:80]
+                break
+        csp_raw = ""
+        for k, v in rh.items():
+            if str(k).lower() == "content-security-policy":
+                cv = v[0] if isinstance(v, list) and v else v
+                if cv:
+                    csp_raw = str(cv).strip()[:240]
+                break
         out.append({
             "ip": ip,
             "host": host or ip,
@@ -520,7 +557,12 @@ def parse_fingerprintx_jsonl(raw_out: str, *, max_results: int = 500) -> list[di
             "transport": transport,
             "proto": proto,
             "service_url": svc_url or f"{transport}://{host_fmt}:{port}",
-            "version": str(meta.get("version") or obj.get("version") or "")[:64],
+            "version": raw_ver[:64],
+            "status_code": status_code,
+            "technologies": techs,
+            "cpes": cpes,
+            "server": server_hdr,
+            "csp_hint": csp_raw,
             "tls": bool(obj.get("tls", False)),
             "metadata": meta,
         })
@@ -557,7 +599,7 @@ def run_fingerprintx(
         tf.write("\n".join(clean_targets) + "\n")
         list_path = tf.name
     try:
-        cmd = [binary, "-l", list_path, "-json"]
+        cmd = [binary, "-l", list_path, "--json", "-w", "3000"]
         if udp:
             cmd.append("--udp")
         rc, stdout, stderr = _run_bounded(cmd, timeout=timeout)
@@ -609,12 +651,13 @@ def run_gau(
     domain: str,
     *,
     include_subs: bool = True,
+    providers: str = "wayback,otx,urlscan",
     threads: int = 4,
     timeout: int = 120,
     max_results: int = 500,
     tool_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Run `gau` (Wayback + Common Crawl + OTX + URLScan) for historical URLs."""
+    """Run `gau` (Wayback/OTX/URLScan by default; avoids slow CommonCrawl stalls) for historical URLs."""
     binary = _find_binary("gau", tool_dir)
     if not binary:
         raise FileNotFoundError("gau binary not installed")
@@ -622,10 +665,13 @@ def run_gau(
     if not base:
         return {"tool": "gau", "domain": domain, "hits": [], "returncode": 0, "stderr": "invalid domain"}
     eff_threads = max(1, min(int(threads), 8))
-    cmd = [binary, base, "--threads", str(eff_threads), "--timeout", "15"]
+    eff_timeout = max(30, min(int(timeout), 300))
+    cmd = [binary, base, "--threads", str(eff_threads), "--timeout", "25", "--retries", "1"]
+    if providers.strip():
+        cmd += ["--providers", providers.strip()]
     if include_subs:
         cmd.append("--subs")
-    rc, stdout, stderr = _run_bounded(cmd, timeout=timeout)
+    rc, stdout, stderr = _run_bounded(cmd, timeout=eff_timeout)
     return {
         "tool": "gau",
         "domain": base,
@@ -753,37 +799,129 @@ def parse_httpx_jsonl(raw_out: str, *, max_results: int = 500) -> list[dict[str,
 def run_httpx(
     targets: list[str],
     *,
-    method: str = "OPTIONS",
+    method: str = "GET",
     rate_limit: int = 20,
     timeout: int = 120,
     max_results: int = 500,
+    resolver: Callable[[str], list[str]] | None = None,
+    allow_private_ips: bool = False,
     tool_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Run ProjectDiscovery `httpx` for tech detection, favicon hash, CDN flags, and OPTIONS methods."""
+    """Run ProjectDiscovery `httpx` with optional DoH real-IP resolution (-H Host + -sni) to bypass VPN Fake-IP."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from urllib.parse import urlsplit
+
     binary = _find_binary("httpx", tool_dir)
     if not binary:
         raise FileNotFoundError("httpx binary not installed")
     clean = [t.strip() for t in targets[:200] if t.strip()]
     if not clean:
-        return {"tool": "httpx", "hits": [], "returncode": 0, "stderr": "no valid targets"}
-    eff_method = method.upper() if method.upper() in ("GET", "HEAD", "OPTIONS") else "OPTIONS"
+        return {"tool": "httpx", "hits": [], "scanned_targets": 0, "returncode": 0, "stderr": "no valid targets"}
+    eff_method = method.upper() if method.upper() in ("GET", "HEAD", "OPTIONS") else "GET"
     eff_rl = max(1, min(int(rate_limit), 50))
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
-        tf.write("\n".join(clean) + "\n")
-        list_path = tf.name
-    try:
+
+    if resolver is None:
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
+            tf.write("\n".join(clean) + "\n")
+            list_path = tf.name
+        try:
+            cmd = [
+                binary, "-l", list_path, "-silent", "-json", "-no-color",
+                "-td", "-title", "-status-code", "-cdn", "-favicon", "-include-response-header",
+                "-x", eff_method, "-rl", str(eff_rl), "-timeout", "10", "-retries", "0",
+            ]
+            rc, stdout, stderr = _run_bounded(cmd, timeout=timeout)
+        finally:
+            Path(list_path).unlink(missing_ok=True)
+        return {
+            "tool": "httpx",
+            "hits": parse_httpx_jsonl(stdout, max_results=max_results),
+            "scanned_targets": len(clean),
+            "returncode": rc,
+            "stderr": stderr,
+        }
+
+    # Resolve each hostname via DoH and probe real IP directly with Host + SNI so Fake-IP TUN DNS cannot hijack.
+    resolved: list[tuple[str, str, str, int, str]] = []  # (orig_svc_url, scheme, host, port, real_ip)
+    seen_targets: set[str] = set()
+    for raw in clean:
+        u = raw if "://" in raw else f"https://{raw}"
+        svc_key, host, port, _ = normalize_service_url(u)
+        if not svc_key or svc_key in seen_targets:
+            continue
+        seen_targets.add(svc_key)
+        scheme = urlsplit(svc_key).scheme or "https"
+        ip_lit = normalize_ip(host)
+        if ip_lit:
+            if _is_forbidden_ip(ip_lit):
+                continue
+            try:
+                if not allow_private_ips and ipaddress.ip_address(ip_lit).is_private:
+                    continue
+            except ValueError:
+                continue
+            resolved.append((svc_key, scheme, host, port, ip_lit))
+            continue
+        ips = resolver(host)
+        picked = ""
+        for cand in ips:
+            if _is_forbidden_ip(cand):
+                continue
+            try:
+                if not allow_private_ips and ipaddress.ip_address(cand).is_private:
+                    continue
+            except ValueError:
+                continue
+            picked = cand
+            break
+        if picked:
+            resolved.append((svc_key, scheme, host, port, picked))
+
+    if not resolved:
+        return {"tool": "httpx", "hits": [], "scanned_targets": 0, "returncode": 0, "stderr": "no valid non-fake IPs"}
+
+    per_timeout = max(8, min(12, int(timeout)))
+
+    def _probe_one(item: tuple[str, str, str, int, str]) -> list[dict[str, Any]]:
+        orig_svc, scheme, host, port, real_ip = item
+        ip_fmt = f"[{real_ip}]" if ":" in real_ip else real_ip
+        target_url = f"{scheme}://{ip_fmt}:{port}"
+        # Skip -favicon in DoH-IP mode because httpx re-requests https://<domain>/favicon.ico via system DNS (Fake-IP stall).
         cmd = [
-            binary, "-l", list_path, "-silent", "-json", "-no-color",
-            "-td", "-title", "-status-code", "-cdn", "-favicon", "-include-response-header",
-            "-x", eff_method, "-rl", str(eff_rl), "-timeout", "10",
+            binary, "-u", target_url, "-silent", "-json", "-no-color",
+            "-td", "-title", "-status-code", "-cdn", "-include-response-header",
+            "-x", eff_method, "-timeout", "6", "-retries", "0",
+            "-H", f"Host: {host}",
         ]
-        rc, stdout, stderr = _run_bounded(cmd, timeout=timeout)
-    finally:
-        Path(list_path).unlink(missing_ok=True)
+        if scheme == "https" and not normalize_ip(host):
+            cmd += ["-sni", host]
+        _, stdout, _ = _run_bounded(cmd, timeout=per_timeout)
+        parsed = parse_httpx_jsonl(stdout, max_results=5)
+        for h in parsed:
+            h["service_url"] = orig_svc
+            h["host"] = host
+            h["port"] = port
+            h["ip"] = real_ip
+        return parsed
+
+    hits: list[dict[str, Any]] = []
+    workers = max(1, min(6, len(resolved)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(_probe_one, it) for it in resolved]
+        for fut in as_completed(futs):
+            try:
+                for h in fut.result():
+                    hits.append(h)
+                    if len(hits) >= max_results:
+                        break
+            except Exception:
+                continue
+            if len(hits) >= max_results:
+                break
     return {
         "tool": "httpx",
-        "hits": parse_httpx_jsonl(stdout, max_results=max_results),
-        "scanned_targets": len(clean),
-        "returncode": rc,
-        "stderr": stderr,
+        "hits": hits[:max_results],
+        "scanned_targets": len(resolved),
+        "returncode": 0,
+        "stderr": "",
     }

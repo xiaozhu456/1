@@ -1083,7 +1083,12 @@ def classify_service(
     elif (
         root_resp.status in (401, 403)
         or status_class in (StatusClass.HARD_BLOCK_403, StatusClass.APP_AUTH_403, StatusClass.PROXY_RULE_403)
-        or any(m in root_low for m in _LOGIN_INPUT_MARKERS)
+        or (
+            root_resp.status != 404
+            and status_class not in (StatusClass.CDN_WAF_404, StatusClass.SOFT_404, StatusClass.BARE_SERVER_404, StatusClass.FRAMEWORK_404, StatusClass.GATEWAY_404)
+            and any(m in root_low for m in _LOGIN_INPUT_MARKERS)
+            and (len(root_low) < 25000 or any(k in title.lower() for k in ("login", "sign in", "log in", "sso", "auth", "登录")))
+        )
     ):
         liveness = LivenessTier.AUTH_GATED
         http_substate = "basic_auth" if root_resp.status == 401 else "auth_form_or_403"

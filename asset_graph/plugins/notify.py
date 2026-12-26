@@ -110,3 +110,37 @@ def send_webhook_digest(
     }
     _post_webhook(webhook_url, payload, secret_header=headers)
     return {"sent": len(events), "skipped_quiet": False}
+
+
+def _check_webhook_url_safe(url: str) -> None:
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    sp = urlsplit((url or "").strip())
+    if sp.scheme.lower() not in ("http", "https") or not sp.hostname:
+        raise ValueError("webhook URL must be http(s)://...")
+    host = sp.hostname.strip().lower()
+    if host in ("localhost", "127.0.0.1", "0.0.0.0", "169.254.169.254"):
+        raise ValueError(f"forbidden webhook host: {host}")
+    try:
+        addr = ipaddress.ip_address(host)
+        if addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified:
+            raise ValueError(f"forbidden webhook IP: {host}")
+    except ValueError as exc:
+        if "forbidden" in str(exc):
+            raise
+
+
+def send_webhook_test(webhook_url: str, project_name: str = "global") -> dict[str, Any]:
+    """Send a single lightweight test message verifying Feishu/DingTalk/WeCom/generic Webhook reachability."""
+    url = (webhook_url or "").strip()
+    _check_webhook_url_safe(url)
+    msg = f"[asset_graph] 告警通道连通性测试（项目：{project_name}，时间：{datetime.now(timezone.utc).isoformat()}）"
+    low = url.lower()
+    if "open.feishu.cn" in low or "open.larksuite.com" in low:
+        payload: dict[str, Any] = {"msg_type": "text", "content": {"text": msg}}
+    elif "oapi.dingtalk.com" in low or "qyapi.weixin.qq.com" in low:
+        payload = {"msgtype": "text", "text": {"content": msg}}
+    else:
+        payload = {"msg_type": "text", "title": "[asset_graph] Webhook 测试", "project": project_name, "text": msg, "bucket": "test"}
+    return _post_webhook(url, payload, timeout=10.0)
