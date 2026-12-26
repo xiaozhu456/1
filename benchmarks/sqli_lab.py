@@ -1,9 +1,10 @@
-"""Pure-stdlib paired SQLi lab (2 regression pairs: numeric and string contexts)."""
+"""Pure-stdlib paired SQLi lab backed by real in-memory SQLite (numeric and string contexts)."""
 
 from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import threading
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,10 +13,33 @@ from urllib.parse import parse_qs, quote, urlsplit
 from loop_pentest.models import Finding
 
 
-_USERS = {
-    1: {"id": 1, "name": "alice", "role": "admin"},
-    2: {"id": 2, "name": "bob", "role": "user"},
+_SEED_USERS = (
+    (1, "alice", "admin"),
+    (2, "bob", "user"),
+)
+_ALLOWED_SQLITE_ACTIONS = {
+    sqlite3.SQLITE_SELECT,
+    sqlite3.SQLITE_READ,
+    sqlite3.SQLITE_FUNCTION,
 }
+
+
+def _authorizer(action: int, _arg1: str | None, _arg2: str | None, _db: str | None, _trigger: str | None) -> int:
+    return sqlite3.SQLITE_OK if action in _ALLOWED_SQLITE_ACTIONS else sqlite3.SQLITE_DENY
+
+
+def _run_readonly_select(sql: str, params: tuple[object, ...] = ()) -> list[dict[str, object]]:
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL)")
+        conn.executemany("INSERT INTO users (id, name, role) VALUES (?, ?, ?)", _SEED_USERS)
+        conn.set_authorizer(_authorizer)
+        rows = conn.execute(sql, params).fetchall()
+        return [{"id": int(r[0]), "name": str(r[1]), "role": str(r[2])} for r in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
 
 
 @dataclass(frozen=True)
@@ -95,41 +119,27 @@ REGRESSION_CASES: list[SqliCase] = [
 
 
 def _q1_vuln(raw: str) -> list[dict[str, object]]:
-    text = raw.strip()
-    if re.match(r"^1\s+AND\s+1\s*=\s*1$", text, re.IGNORECASE):
-        text = "1"
-    elif re.match(r"^1\s+AND\s+1\s*=\s*2$", text, re.IGNORECASE):
+    text = (raw or "").strip()
+    if not text:
         return []
-    if text.isdigit():
-        user = _USERS.get(int(text))
-        return [user] if user else []
-    return []
+    return _run_readonly_select(f"SELECT id, name, role FROM users WHERE id = {text}")
 
 
 def _q1_safe(raw: str) -> list[dict[str, object]]:
     match = re.match(r"^\s*(\d+)", raw or "")
     if not match:
         return []
-    user = _USERS.get(int(match.group(1)))
-    return [user] if user else []
+    return _run_readonly_select("SELECT id, name, role FROM users WHERE id = ?", (int(match.group(1)),))
 
 
 def _q2_vuln(raw: str) -> list[dict[str, object]]:
     text = (raw or "").strip()
-    normalized = re.sub(r"\s+", " ", text)
-    if normalized in ("alice", "alice' AND '1'='1", "alice' AND 1=1"):
-        return [_USERS[1]]
-    if normalized in ("bob", "bob' AND '1'='1", "bob' AND 1=1"):
-        return [_USERS[2]]
-    return []
+    return _run_readonly_select(f"SELECT id, name, role FROM users WHERE name = '{text}'")
 
 
 def _q2_safe(raw: str) -> list[dict[str, object]]:
     text = (raw or "").strip()
-    for user in _USERS.values():
-        if user["name"] == text:
-            return [user]
-    return []
+    return _run_readonly_select("SELECT id, name, role FROM users WHERE name = ?", (text,))
 
 
 class _SqliLabHandler(BaseHTTPRequestHandler):

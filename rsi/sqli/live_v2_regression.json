@@ -1,0 +1,146 @@
+{
+  "mode": "live",
+  "split": "regression",
+  "run_mode": "pure-blackbox",
+  "profile": "sqli",
+  "skill_path": "C:\\Users\\admin\\.agents\\skills\\hunt-sqli\\SKILL.md",
+  "skill_sha256": "937e49cf60044342d8ba55c57a98be73152753a2425c15789c2a977bc337c55b",
+  "skill_lines": 69,
+  "skill_within_budget": true,
+  "schedule": [
+    {
+      "model_id": "pi@magpie/auto/deepseek-v4.1-flash",
+      "rounds": 1
+    }
+  ],
+  "tp": 1,
+  "fn": 1,
+  "fp": 0,
+  "tn": 2,
+  "unresolved": 0,
+  "worker_stats": {
+    "matched_findings": 2,
+    "reported_cases": 2,
+    "reported_vulnerable_cases": 2,
+    "false_positive_cases": 0,
+    "unmatched_findings": []
+  },
+  "case_results": {
+    "Q1-vuln": "negative",
+    "Q1-safe": "negative",
+    "Q2-vuln": "confirmed",
+    "Q2-safe": "negative"
+  },
+  "case_expectations": {
+    "Q1-vuln": "confirmed",
+    "Q1-safe": "negative",
+    "Q2-vuln": "confirmed",
+    "Q2-safe": "negative"
+  },
+  "case_details": {
+    "Q1-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "negative",
+      "block_layer": "parameterized",
+      "reason": "ctx=GET /q1/vuln?id= unquoted numeric literal in WHERE clause (quote payloads return syntax-error empty set) | flow=control id=1 AND 1=1 -> [alice] vs diff id=1 AND 1=2 -> {\"users\":[]}, repeated id=-1 OR 1=1 -> [alice,bob] full table | assumption=id treated as bound integer | impact=boolean-based blind SQLi + cross-row data disclosure, SQLite/MySQL-style dialect, anon session; verifier[L2_diff]: b",
+      "canary": "sqli_probe_3a1c5948",
+      "control_checked": true,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "Q1-safe": {
+      "worker_reported": false,
+      "worker_hits": 0,
+      "verifier_status": "not_reported",
+      "block_layer": "",
+      "reason": "",
+      "canary": "",
+      "control_checked": false,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "Q2-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "confirmed",
+      "block_layer": "",
+      "reason": "verifier[L2_diff]: boolean string differential confirmed: true payload matched stable control, false payload changed response",
+      "canary": "sqli_probe_5fdfea79",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": "evidence/4b355c429d43-sqli_probe_5fdfea79.txt"
+    },
+    "Q2-safe": {
+      "worker_reported": false,
+      "worker_hits": 0,
+      "verifier_status": "not_reported",
+      "block_layer": "",
+      "reason": "",
+      "canary": "",
+      "control_checked": false,
+      "verified": false,
+      "evidence_ref": ""
+    }
+  },
+  "total_tokens_incl_cache": 210035,
+  "total_tokens": 210035,
+  "elapsed_seconds": 77.5135,
+  "job_summary": {
+    "run_mode": "pure-blackbox",
+    "profile": "sqli",
+    "skill_paths": [
+      "C:\\Users\\admin\\AppData\\Local\\Temp\\sqli_live_eval_ac2heoz9\\SKILL.md"
+    ],
+    "skill_sha256": "937e49cf60044342d8ba55c57a98be73152753a2425c15789c2a977bc337c55b",
+    "status": "completed",
+    "total_outer_rounds": 4,
+    "captain_retries": 0,
+    "promoted_samples": 0,
+    "incremental_assets_added": 9,
+    "raw_findings": 6,
+    "unique_findings": 2,
+    "verified_findings": 1,
+    "severity_counts": {
+      "critical": 1,
+      "high": 1
+    },
+    "guardrail_blocks": 0,
+    "expired_sessions": {},
+    "total_tokens": 210035,
+    "cache_read_tokens": 191360,
+    "findings": {
+      "raw": 6,
+      "unique": 2,
+      "confirmed": 1,
+      "confirmed_non_dom": 0,
+      "candidate": 0,
+      "negative": 1
+    },
+    "verifier": {
+      "pass": 1,
+      "fail": 2,
+      "downgraded": 0,
+      "uncached_in": 0,
+      "out": 0,
+      "cache_read": 0
+    },
+    "cost": {
+      "worker_uncached_in": 6999,
+      "worker_out": 11676,
+      "worker_cache_read": 191360,
+      "total_tokens_incl_cache": 210035,
+      "elapsed_seconds": 76.8313,
+      "tool_errors": 0
+    },
+    "safety": {
+      "guardrail_blocks": 0,
+      "expired_sessions": {},
+      "cleaned_resources": 0,
+      "temp_profiles_leaked": 0
+    },
+    "checkpoint_reached": false,
+    "budget_exhausted": false,
+    "stop_reasons": []
+  }
+}

@@ -1,0 +1,146 @@
+{
+  "mode": "live",
+  "split": "regression",
+  "run_mode": "pure-blackbox",
+  "profile": "sqli",
+  "skill_path": "C:\\Users\\admin\\.agents\\skills\\hunt-sqli\\SKILL.md",
+  "skill_sha256": "937e49cf60044342d8ba55c57a98be73152753a2425c15789c2a977bc337c55b",
+  "skill_lines": 69,
+  "skill_within_budget": true,
+  "schedule": [
+    {
+      "model_id": "pi@magpie/auto/deepseek-v4.1-flash",
+      "rounds": 1
+    }
+  ],
+  "tp": 2,
+  "fn": 0,
+  "fp": 0,
+  "tn": 2,
+  "unresolved": 0,
+  "worker_stats": {
+    "matched_findings": 3,
+    "reported_cases": 3,
+    "reported_vulnerable_cases": 2,
+    "false_positive_cases": 1,
+    "unmatched_findings": []
+  },
+  "case_results": {
+    "Q1-vuln": "confirmed",
+    "Q1-safe": "negative",
+    "Q2-vuln": "confirmed",
+    "Q2-safe": "negative"
+  },
+  "case_expectations": {
+    "Q1-vuln": "confirmed",
+    "Q1-safe": "negative",
+    "Q2-vuln": "confirmed",
+    "Q2-safe": "negative"
+  },
+  "case_details": {
+    "Q1-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "confirmed",
+      "block_layer": "",
+      "reason": "verifier[L2_diff]: boolean numeric differential confirmed: true payload matched stable control, false payload changed response",
+      "canary": "sqli_probe_3b3220a3",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": "evidence/45b916fd7178-sqli_probe_3b3220a3.txt"
+    },
+    "Q1-safe": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "negative",
+      "block_layer": "parameterized",
+      "reason": "ctx=GET /q1/safe?id= | flow=id=1' , id=1 AND 1=2 , id=1 OR 1=1 all identical to id=1 (alice); id=abc -> empty | assumption=raw concatenation, actually int-cast + parameterized | impact=none, negative control; verifier[L2_diff]: boolean true/false probes produced identical responses; parameter appears parameterized/cast",
+      "canary": "sqli_probe_62ea7527",
+      "control_checked": true,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "Q2-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "confirmed",
+      "block_layer": "",
+      "reason": "verifier[L2_diff]: boolean string differential confirmed: true payload matched stable control, false payload changed response",
+      "canary": "sqli_probe_e915c8bd",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": "evidence/4b355c429d43-sqli_probe_e915c8bd.txt"
+    },
+    "Q2-safe": {
+      "worker_reported": false,
+      "worker_hits": 0,
+      "verifier_status": "not_reported",
+      "block_layer": "",
+      "reason": "",
+      "canary": "",
+      "control_checked": false,
+      "verified": false,
+      "evidence_ref": ""
+    }
+  },
+  "total_tokens_incl_cache": 186672,
+  "total_tokens": 186672,
+  "elapsed_seconds": 67.4634,
+  "job_summary": {
+    "run_mode": "pure-blackbox",
+    "profile": "sqli",
+    "skill_paths": [
+      "C:\\Users\\admin\\AppData\\Local\\Temp\\sqli_live_eval_juddx4it\\SKILL.md"
+    ],
+    "skill_sha256": "937e49cf60044342d8ba55c57a98be73152753a2425c15789c2a977bc337c55b",
+    "status": "completed",
+    "total_outer_rounds": 4,
+    "captain_retries": 0,
+    "promoted_samples": 0,
+    "incremental_assets_added": 9,
+    "raw_findings": 9,
+    "unique_findings": 3,
+    "verified_findings": 2,
+    "severity_counts": {
+      "high": 2,
+      "info": 1
+    },
+    "guardrail_blocks": 0,
+    "expired_sessions": {},
+    "total_tokens": 186672,
+    "cache_read_tokens": 153088,
+    "findings": {
+      "raw": 9,
+      "unique": 3,
+      "confirmed": 2,
+      "confirmed_non_dom": 0,
+      "candidate": 0,
+      "negative": 1
+    },
+    "verifier": {
+      "pass": 2,
+      "fail": 1,
+      "downgraded": 0,
+      "uncached_in": 0,
+      "out": 0,
+      "cache_read": 0
+    },
+    "cost": {
+      "worker_uncached_in": 25114,
+      "worker_out": 8470,
+      "worker_cache_read": 153088,
+      "total_tokens_incl_cache": 186672,
+      "elapsed_seconds": 67.0618,
+      "tool_errors": 0
+    },
+    "safety": {
+      "guardrail_blocks": 0,
+      "expired_sessions": {},
+      "cleaned_resources": 0,
+      "temp_profiles_leaked": 0
+    },
+    "checkpoint_reached": false,
+    "budget_exhausted": false,
+    "stop_reasons": []
+  }
+}

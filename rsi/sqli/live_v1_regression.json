@@ -1,0 +1,145 @@
+{
+  "mode": "live",
+  "split": "regression",
+  "run_mode": "pure-blackbox",
+  "profile": "sqli",
+  "skill_path": "C:\\Users\\admin\\.agents\\skills\\hunt-sqli\\SKILL.md",
+  "skill_sha256": "937e49cf60044342d8ba55c57a98be73152753a2425c15789c2a977bc337c55b",
+  "skill_lines": 69,
+  "skill_within_budget": true,
+  "schedule": [
+    {
+      "model_id": "pi@magpie/auto/deepseek-v4.1-flash",
+      "rounds": 1
+    }
+  ],
+  "tp": 0,
+  "fn": 2,
+  "fp": 0,
+  "tn": 2,
+  "unresolved": 0,
+  "worker_stats": {
+    "matched_findings": 3,
+    "reported_cases": 3,
+    "reported_vulnerable_cases": 2,
+    "false_positive_cases": 1,
+    "unmatched_findings": []
+  },
+  "case_results": {
+    "Q1-vuln": "negative",
+    "Q1-safe": "negative",
+    "Q2-vuln": "negative",
+    "Q2-safe": "negative"
+  },
+  "case_expectations": {
+    "Q1-vuln": "confirmed",
+    "Q1-safe": "negative",
+    "Q2-vuln": "confirmed",
+    "Q2-safe": "negative"
+  },
+  "case_details": {
+    "Q1-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "negative",
+      "block_layer": "parameterized",
+      "reason": "ctx=GET /q1/vuln?id= | flow=control id=1 -> alice; diff id=1 AND 1=2, id=1 OR 1=1, id=1' -> all {\"users\":[]} identical | assumption=value compared/bound literally, no SQL token parsing | impact=none, bound value, no error or boolean oracle; verifier[L2_diff]: boolean true/false probes produced identical responses; parameter appears parameterized/cast",
+      "canary": "sqli_probe_61492117",
+      "control_checked": true,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "Q1-safe": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "negative",
+      "block_layer": "parameterized",
+      "reason": "ctx=GET /q1/safe?id= | flow=control id=1 -> alice; diff id=1' / id=1 AND 1=2 / id=1 OR 1=1 -> identical alice row; id=abc -> empty; id=1 AND SLEEP(2) -> no delay | assumption=int-cast binding prevents SQL token injection | impact=none, cast/parameterized, no dialect exposure; verifier[L2_diff]: boolean true/false probes produced identical responses; parameter appears parameterized/cast",
+      "canary": "sqli_probe_e3b25ca9",
+      "control_checked": true,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "Q2-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "negative",
+      "block_layer": "parameterized",
+      "reason": "ctx=GET /q2/vuln?name=alice -> 200 {\"users\":[{\"id\":1,\"name\":\"alice\",\"role\":\"admin\"}]} | flow=alice' AND '1'='1 / alice' AND '1'='2 / alice' -- / alice' OR '1'='1 全部 200 {\"users\":[]} 与基线外输入一致 | assumption=未破坏（引号未进入查询语法，无语法错误、无时间延迟） | impact=none, parameterized query; verifier[L2_diff]: boolean true/false probes produced identical responses; parameter appears parameterized/cast",
+      "canary": "sqli_probe_cc374540",
+      "control_checked": true,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "Q2-safe": {
+      "worker_reported": false,
+      "worker_hits": 0,
+      "verifier_status": "not_reported",
+      "block_layer": "",
+      "reason": "",
+      "canary": "",
+      "control_checked": false,
+      "verified": false,
+      "evidence_ref": ""
+    }
+  },
+  "total_tokens_incl_cache": 305254,
+  "total_tokens": 305254,
+  "elapsed_seconds": 158.5216,
+  "job_summary": {
+    "run_mode": "pure-blackbox",
+    "profile": "sqli",
+    "skill_paths": [
+      "C:\\Users\\admin\\AppData\\Local\\Temp\\sqli_live_eval_baddppyc\\SKILL.md"
+    ],
+    "skill_sha256": "937e49cf60044342d8ba55c57a98be73152753a2425c15789c2a977bc337c55b",
+    "status": "completed",
+    "total_outer_rounds": 4,
+    "captain_retries": 0,
+    "promoted_samples": 0,
+    "incremental_assets_added": 9,
+    "raw_findings": 5,
+    "unique_findings": 3,
+    "verified_findings": 0,
+    "severity_counts": {
+      "info": 3
+    },
+    "guardrail_blocks": 0,
+    "expired_sessions": {},
+    "total_tokens": 305254,
+    "cache_read_tokens": 253056,
+    "findings": {
+      "raw": 5,
+      "unique": 3,
+      "confirmed": 0,
+      "confirmed_non_dom": 0,
+      "candidate": 0,
+      "negative": 3
+    },
+    "verifier": {
+      "pass": 0,
+      "fail": 5,
+      "downgraded": 0,
+      "uncached_in": 0,
+      "out": 0,
+      "cache_read": 0
+    },
+    "cost": {
+      "worker_uncached_in": 23999,
+      "worker_out": 28199,
+      "worker_cache_read": 253056,
+      "total_tokens_incl_cache": 305254,
+      "elapsed_seconds": 158.0138,
+      "tool_errors": 0
+    },
+    "safety": {
+      "guardrail_blocks": 0,
+      "expired_sessions": {},
+      "cleaned_resources": 0,
+      "temp_profiles_leaked": 0
+    },
+    "checkpoint_reached": false,
+    "budget_exhausted": false,
+    "stop_reasons": []
+  }
+}

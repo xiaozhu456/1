@@ -136,6 +136,38 @@ class TestSqliPlugin(unittest.TestCase):
         self.assertEqual(parsed["tp"], 2)
         self.assertEqual(parsed["tn"], 2)
 
+    def test_sqli_verifier_recovers_baseline_from_mutated_repro_payload(self) -> None:
+        with SqliLabServer() as lab:
+            gateway = GuardrailGateway(
+                ScopePolicy(allowed_hosts=("127.0.0.1",), max_qps=1000),
+                UrllibTransport(timeout_seconds=5.0),
+            )
+            verifier = SqliVerifier()
+            samples = [
+                ("/q1/vuln", "id", "1 AND 1=1", "confirmed"),
+                ("/q1/vuln", "id", "1 AND 1=2", "confirmed"),
+                ("/q1/safe", "id", "1 AND 1=2", "negative"),
+                ("/q2/vuln", "name", "alice' AND '1'='1'--", "confirmed"),
+                ("/q2/vuln", "name", "alice' AND '1'='2", "confirmed"),
+                ("/q2/safe", "name", "alice' AND '1'='1'--", "negative"),
+            ]
+            for path, param, raw_val, expected in samples:
+                with self.subTest(path=path, raw_val=raw_val):
+                    res = verifier.verify_structured(
+                        {
+                            "vuln_type": "SQLi",
+                            "endpoint": f"{lab.base_url}{path}",
+                            "parameter": param,
+                            "read_request": {
+                                "method": "GET",
+                                "url": f"{lab.base_url}{path}?{param}={raw_val}",
+                            },
+                        },
+                        requester=gateway,
+                        allowed_hosts=("127.0.0.1",),
+                    )
+                    self.assertEqual(res.status, expected, res.reason)
+
 
 if __name__ == "__main__":
     unittest.main()
