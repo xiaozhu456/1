@@ -471,6 +471,187 @@ console.log(JSON.stringify(out));
         self.assertEqual(item.primary.status, "negative")
         self.assertIn("inloop_cached[negative]", item.verification_note)
 
+    def test_plugin_spec_omits_browser_open_for_sqli_profile(self) -> None:
+        from loop_pentest.pi_runtime import PiCliConfig, PiCliRuntime
+
+        sqli_rt = PiCliRuntime(config=PiCliConfig(profile="sqli", tool_mode="guarded-extension"))
+        sqli_cmd = sqli_rt.build_command(model_id="test-model", user_prompt="hi")
+        sqli_tools = sqli_cmd[sqli_cmd.index("--tools") + 1]
+        self.assertNotIn("browser_open", sqli_tools)
+        self.assertIn("submit_poc", sqli_tools)
+        self.assertEqual(sqli_rt.build_env()["PENTEST_MAX_PROBES"], "12")
+
+        xss_rt = PiCliRuntime(config=PiCliConfig(profile="xss", tool_mode="guarded-extension"))
+        xss_cmd = xss_rt.build_command(model_id="test-model", user_prompt="hi")
+        xss_tools = xss_cmd[xss_cmd.index("--tools") + 1]
+        self.assertIn("browser_open", xss_tools)
+        self.assertIn("submit_poc", xss_tools)
+        self.assertEqual(xss_rt.build_env()["PENTEST_MAX_PROBES"], "16")
+
+    def test_submit_poc_dispatches_sqli_without_launching_chromium(self) -> None:
+        from benchmarks.sqli_lab import SqliLabServer
+
+        with SqliLabServer() as lab:
+            gw = GuardrailGateway(ScopePolicy(allowed_hosts=("127.0.0.1",), max_qps=1000), transport=UrllibTransport())
+            with GuardrailHttpProxy(gw, browser_pool_size=1) as proxy:
+                code, data = _post_json(
+                    f"{proxy.proxy_url}/__pentest__/submit_poc",
+                    {
+                        "vuln_type": "SQLi",
+                        "endpoint": f"{lab.base_url}/q1/vuln?id=1",
+                        "parameter": "id",
+                        "read_request": {"method": "GET", "url": f"{lab.base_url}/q1/vuln?id=1"},
+                    },
+                )
+                self.assertEqual(code, 200, data)
+                self.assertEqual(data["status"], "confirmed", data)
+                self.assertEqual(data["layer"], "L2_diff")
+                self.assertEqual(proxy.browser_launch_count, 0)
+                self.assertEqual(len(proxy.confirmed_records), 1)
+                self.assertEqual(proxy.confirmed_records[0]["vuln_type"], "SQLi")
+
+    def test_engine_reuses_inloop_verdicts_for_non_xss_types(self) -> None:
+        from loop_pentest.engine import DualLoopOrchestrator, ModelScheduleItem
+        from loop_pentest.models import Finding, TrafficSample, WorkerReport
+        from loop_pentest.state import ExternalAttackSurface, FindingStore
+
+        class _FakeSqliVerdictSource:
+            def pop_confirmed(self, *, scope_id=None):
+                return []
+
+            def pop_inloop_verdicts(self, *, scope_id: str):
+                return [
+                    {
+                        "path": "/q1/safe",
+                        "parameter": "id",
+                        "repro_sig": "GET http://127.0.0.1/q1/safe?id=1",
+                        "status": "negative",
+                        "reason": "parameterized",
+                    }
+                ]
+
+        class _SingleSqliRuntime:
+            run_records: list = []
+
+            def run_worker(self, *, model_id, sample, clean_surface_prompt, round_idx, followup_hint, requester):
+                return WorkerReport(
+                    probes_executed=2,
+                    findings=[
+                        Finding(
+                            vuln_type="SQLi",
+                            severity="high",
+                            endpoint="http://127.0.0.1/q1/safe",
+                            parameter="id",
+                            title="cached-sqli-neg",
+                            evidence="",
+                            repro_request="GET http://127.0.0.1/q1/safe?id=1",
+                            model_id=model_id,
+                            round_idx=round_idx,
+                        )
+                    ],
+                )
+
+        gw = GuardrailGateway(ScopePolicy(allowed_hosts=("127.0.0.1",)), transport=UrllibTransport())
+        findings = FindingStore()
+        orchestrator = DualLoopOrchestrator(
+            runtime=_SingleSqliRuntime(),
+            guardrail=gw,
+            surface=ExternalAttackSurface(target_name="127.0.0.1"),
+            findings=findings,
+            max_captain_retries=0,
+            confirmed_source=_FakeSqliVerdictSource(),
+        )
+        metrics = orchestrator.run(
+            samples=[TrafficSample(sample_id="s1", method="GET", url="http://127.0.0.1/q1/safe?id=1")],
+            schedule=[ModelScheduleItem(model_id="m", rounds=1)],
+        )
+        self.assertEqual(metrics.verifier_fail, 1)
+        item = findings.unique_findings()[0]
+        self.assertEqual(item.primary.status, "negative")
+        self.assertIn("inloop_cached[negative]", item.verification_note)
+
+    def test_pi_runtime_timeout_message_reports_effective_timeout(self) -> None:
+        import subprocess
+        from loop_pentest.models import TrafficSample
+        from loop_pentest.pi_runtime import PiCliConfig, PiCliRuntime
+
+        def _timeout_runner(*_args, **kwargs):
+            raise subprocess.TimeoutExpired(cmd="pi", timeout=kwargs["timeout"])
+
+        gw = GuardrailGateway(ScopePolicy(allowed_hosts=("127.0.0.1",)), transport=UrllibTransport())
+        rt = PiCliRuntime(
+            config=PiCliConfig(
+                profile="sqli",
+                timeout_seconds=180.0,
+                round_timeout_seconds=90.0,
+            ),
+            runner=_timeout_runner,
+        )
+        report = rt.run_worker(
+            model_id="m",
+            sample=TrafficSample(sample_id="s1", method="GET", url="http://127.0.0.1/item?id=1"),
+            clean_surface_prompt="",
+            round_idx=1,
+            followup_hint="",
+            requester=gw,
+        )
+        self.assertIn("105.0s", report.coverage_notes)
+        self.assertNotIn("180.0s", report.coverage_notes)
+
+    def test_enforce_min_rounds_ignores_stagnant_cutoff_and_zero_anchors(self) -> None:
+        from loop_pentest.engine import DualLoopOrchestrator, ModelScheduleItem
+        from loop_pentest.models import AssetDelta, BudgetPolicy, TrafficSample, WorkerReport
+        from loop_pentest.pi_runtime import PiCliRuntime
+        from loop_pentest.state import ExternalAttackSurface, FindingStore
+
+        seen_models: list[str] = []
+        seen_prompts: list[str] = []
+
+        class _RecordingRuntime:
+            run_records: list = []
+
+            def run_worker(self, *, model_id, sample, clean_surface_prompt, round_idx, followup_hint, requester):
+                seen_models.append(model_id)
+                prompt = PiCliRuntime.build_user_prompt(
+                    sample=sample,
+                    clean_surface_prompt=clean_surface_prompt,
+                    round_idx=round_idx,
+                    followup_hint=followup_hint,
+                )
+                seen_prompts.append(prompt)
+                if round_idx == 1:
+                    return WorkerReport(
+                        delta=AssetDelta(parameters={"/search": {"user_id"}}),
+                        negative_conclusions=["SECRET_CONCLUSION_ANCHOR"],
+                    )
+                return WorkerReport()
+
+        gw = GuardrailGateway(ScopePolicy(allowed_hosts=("127.0.0.1",)), transport=UrllibTransport())
+        orchestrator = DualLoopOrchestrator(
+            runtime=_RecordingRuntime(),
+            guardrail=gw,
+            surface=ExternalAttackSurface(target_name="127.0.0.1"),
+            findings=FindingStore(),
+            max_captain_retries=0,
+            budget_policy=BudgetPolicy(
+                max_stagnant_rounds=3,
+                max_seconds_per_sample=0.0,
+                enforce_min_rounds=5,
+            ),
+        )
+        orchestrator.run(
+            samples=[TrafficSample(sample_id="s1", method="GET", url="http://127.0.0.1/search")],
+            schedule=[
+                ModelScheduleItem(model_id="ds", rounds=3),
+                ModelScheduleItem(model_id="glm", rounds=2),
+            ],
+        )
+        self.assertEqual(seen_models, ["ds", "ds", "ds", "glm", "glm"])
+        self.assertIn("user_id", seen_prompts[1])
+        for p in seen_prompts[1:]:
+            self.assertIn("Independent pass:", p)
+            self.assertNotIn("SECRET_CONCLUSION_ANCHOR", p)
+
 
 if __name__ == "__main__":
     unittest.main()

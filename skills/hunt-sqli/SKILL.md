@@ -58,7 +58,7 @@ description: "SQL 注入专项工作流：假设驱动 + 差分探针，验证�
 
 ## 在 `guarded-extension` 下的工具用法
 
-- 构造好待验点后，调用 **`submit_poc`** 提交结构化 JSON：`{"vuln_type":"SQLi","read_request":"...","parameter":"...","session_id":"可选"}`，由确定性差分验证器执行权威对照验真。
+- 构造好待验点后，调用 **`submit_poc`** 提交结构化 JSON：`{"vuln_type":"SQLi","read_request":{"method":"GET|POST","url":"...","body":"可选"},"parameter":"...","session_id":"可选"}`，由确定性差分验证器执行权威对照验真。
 - **严禁**仅凭单次 HTTP 500 或单次抖动延时把点位标为 `confirmed`。
 
 ## 常见误判（严禁）
