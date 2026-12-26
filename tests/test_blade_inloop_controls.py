@@ -195,6 +195,26 @@ class TestBladeInLoopControls(unittest.TestCase):
         args = build_arg_parser().parse_args(["--url", "http://127.0.0.1/", "--simple"])
         self.assertTrue(args.simple)
 
+    def test_pi_runtime_enables_browser_open_and_submit_poc_for_xss_profile(self) -> None:
+        from loop_pentest.pi_runtime import PiCliConfig, PiCliRuntime
+
+        rt_xss = PiCliRuntime(PiCliConfig(tool_mode="guarded-extension", profile="xss"))
+        cmd_xss = rt_xss.build_command(model_id="m", user_prompt="hi")
+        idx = cmd_xss.index("--tools")
+        self.assertEqual(cmd_xss[idx + 1], "http_probe,browser_open,submit_poc")
+
+        rt_xss_flows = PiCliRuntime(
+            PiCliConfig(tool_mode="guarded-extension", profile="xss", flows_file="flows.json")
+        )
+        cmd_xss_flows = rt_xss_flows.build_command(model_id="m", user_prompt="hi")
+        idx_f = cmd_xss_flows.index("--tools")
+        self.assertEqual(cmd_xss_flows[idx_f + 1], "http_probe,get_flow_detail,replay_flow,browser_open,submit_poc")
+
+        rt_generic = PiCliRuntime(PiCliConfig(tool_mode="guarded-extension"))
+        cmd_generic = rt_generic.build_command(model_id="m", user_prompt="hi")
+        idx_g = cmd_generic.index("--tools")
+        self.assertEqual(cmd_generic[idx_g + 1], "http_probe")
+
 
 if __name__ == "__main__":
     unittest.main()
