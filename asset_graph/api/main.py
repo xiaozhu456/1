@@ -603,6 +603,7 @@ def list_nodes(
     edge_side_site: bool = False,
     non_cdn_vuln_ip: bool = False,
     ai_high_risk: bool = False,
+    ai_risk_tag: str | None = None,
     has_js_secrets: bool = False,
     tarpit_suspected: bool = False,
     hide_tarpit: bool = False,
@@ -623,7 +624,7 @@ def list_nodes(
         "has_openapi_or_sourcemap": has_openapi_or_sourcemap,
         "has_customization": has_customization, "auth_outlier": auth_outlier,
         "edge_side_site": edge_side_site, "non_cdn_vuln_ip": non_cdn_vuln_ip,
-        "ai_high_risk": ai_high_risk, "has_js_secrets": has_js_secrets,
+        "ai_high_risk": ai_high_risk, "ai_risk_tag": ai_risk_tag, "has_js_secrets": has_js_secrets,
         "tarpit_suspected": tarpit_suspected, "hide_tarpit": hide_tarpit,
         "subnet_24": subnet_24, "q": q, "limit": limit, "offset": offset,
     }

@@ -37,6 +37,19 @@ const onlyRep = ref(true)
 const hideSuppressed = ref(true)
 const includeInferred = ref(false)
 const triageFilter = ref('')
+const aiRiskTags = ref<string[]>([])
+const aiRiskTagOptions = [
+  { value: 'auth_bypass_hint', label: '鉴权绕过线索' },
+  { value: 'console_exposed', label: '管控台暴露' },
+  { value: 'b_side_exposed', label: 'B 端暴露' },
+  { value: 'origin_exposure', label: '源站暴露' },
+  { value: 'legacy_api', label: '老旧接口' },
+  { value: 'sourcemap_leak', label: 'SourceMap 泄露' },
+  { value: 'shadow_asset', label: '影子资产' },
+  { value: 'cors_risk', label: 'CORS 风险' },
+  { value: 'secret_exposure', label: '凭据线索' },
+  { value: 'version_auth_gap', label: '版本鉴权落差' },
+]
 
 const drawerOpen = ref(false)
 const drawerTab = ref('overview')
@@ -111,6 +124,7 @@ async function fetchNodes() {
       params.kind = 'service'
       params.only_rep = undefined
       params.ai_high_risk = true
+      if (aiRiskTags.value.length) params.ai_risk_tag = aiRiskTags.value.join(',')
     }
     if (activeCapsule.value === 'js_secrets') {
       params.kind = 'service'
@@ -134,7 +148,7 @@ async function fetchNodes() {
 }
 
 watch(
-  () => [props.projectId, activeCapsule.value, kind.value, onlyRep.value, hideSuppressed.value, includeInferred.value, triageFilter.value],
+  () => [props.projectId, activeCapsule.value, kind.value, onlyRep.value, hideSuppressed.value, includeInferred.value, triageFilter.value, aiRiskTags.value.join(',')],
   fetchNodes,
   { immediate: true },
 )
@@ -403,6 +417,18 @@ watch(drawerOpen, (open) => {
         </el-select>
         <el-select v-model="triageFilter" placeholder="研判状态" clearable style="width:125px">
           <el-option v-for="st in triageOptions" :key="st" :label="lbl(TRIAGE_LABEL, st)" :value="st" />
+        </el-select>
+        <el-select
+          v-if="activeCapsule === 'ai_high_risk'"
+          v-model="aiRiskTags"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          clearable
+          placeholder="按 risk_tags 细筛"
+          style="width:210px"
+        >
+          <el-option v-for="rt in aiRiskTagOptions" :key="rt.value" :label="rt.label" :value="rt.value" />
         </el-select>
         <el-checkbox v-model="onlyRep" :disabled="kind !== 'service'">仅看每簇代表</el-checkbox>
         <el-checkbox v-model="hideSuppressed">隐藏已降噪项</el-checkbox>

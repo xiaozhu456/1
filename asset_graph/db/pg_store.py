@@ -1089,6 +1089,15 @@ class PGAssetStore:
                         | (func.coalesce(Node.props["ai_analysis"]["suggested_boost"].astext, "0").cast(Integer) >= 10)
                     ),
                 )
+            if filters.get("ai_risk_tag"):
+                raw_tags = [t.strip().lower() for t in str(filters["ai_risk_tag"]).split(",") if t.strip()]
+                if raw_tags:
+                    from sqlalchemy import or_
+                    q = q.where(
+                        Node.kind == NodeKind.SERVICE.value,
+                        Node.props.has_key("ai_analysis"),
+                        or_(*(Node.props["ai_analysis"]["risk_tags"].contains([t]) for t in raw_tags)),
+                    )
             if filters.get("has_js_secrets"):
                 q = q.where(
                     Node.kind == NodeKind.SERVICE.value,
