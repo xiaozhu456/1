@@ -190,6 +190,8 @@ class TestBladeInLoopControls(unittest.TestCase):
                 self.assertTrue(ledger.is_file())
                 lines = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
                 self.assertTrue(any(item["method"] == "POST" and "/submit" in item["url"] for item in lines))
+                # 5) All browser_open + submit_poc calls reused a single Chromium launch.
+                self.assertEqual(proxy.browser_launch_count, 1)
 
     def test_cli_simple_flag_parses(self) -> None:
         args = build_arg_parser().parse_args(["--url", "http://127.0.0.1/", "--simple"])
@@ -214,6 +216,105 @@ class TestBladeInLoopControls(unittest.TestCase):
         cmd_generic = rt_generic.build_command(model_id="m", user_prompt="hi")
         idx_g = cmd_generic.index("--tools")
         self.assertEqual(cmd_generic[idx_g + 1], "http_probe")
+
+    def test_inloop_confirmed_survives_worker_timeout_and_logs_error(self) -> None:
+        from loop_pentest.engine import DualLoopOrchestrator, ModelScheduleItem
+        from loop_pentest.models import TrafficSample, WorkerReport
+        from loop_pentest.pi_runtime import PiRunRecord, PiTokenUsage
+        from loop_pentest.state import ExternalAttackSurface, FindingStore
+
+        gw = GuardrailGateway(ScopePolicy(allowed_hosts=("127.0.0.1",)), transport=UrllibTransport())
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            confirmed_jsonl = tmp_path / "inloop_confirmed.jsonl"
+            error_jsonl = tmp_path / "worker_errors.jsonl"
+            rounds_jsonl = tmp_path / "rounds.jsonl"
+            with GuardrailHttpProxy(gw, confirmed_path=confirmed_jsonl) as proxy:
+                base_url = self.base_url
+
+                class _TimeoutAfterSubmitRuntime:
+                    def __init__(self) -> None:
+                        self.run_records: list[PiRunRecord] = []
+
+                    def run_worker(self, *, model_id, sample, clean_surface_prompt, round_idx, followup_hint, requester):
+                        scope_id = getattr(requester, "scope_id", "")
+                        if scope_id:
+                            proxy.register_scope(scope_id, requester)
+                        try:
+                            req = urllib.request.Request(
+                                f"{proxy.proxy_url}/__pentest__/submit_poc",
+                                data=json.dumps(
+                                    {
+                                        "vuln_type": "XSS",
+                                        "endpoint": f"{base_url}/xss",
+                                        "parameter": "q",
+                                        "canary_marker": "xss_can_a1b2c3d4",
+                                        "read_request": {
+                                            "method": "GET",
+                                            "url": f"{base_url}/xss?q=%3Cimg%20src%3Dx%20onerror%3Dalert('xss_can_a1b2c3d4')%3E",
+                                        },
+                                    }
+                                ).encode("utf-8"),
+                                headers={
+                                    "Content-Type": "application/json",
+                                    **({"X-Pentest-Scope": scope_id} if scope_id else {}),
+                                },
+                                method="POST",
+                            )
+                            with urllib.request.urlopen(req, timeout=20) as resp:
+                                body = json.loads(resp.read().decode("utf-8"))
+                                assert body["status"] == "confirmed", body
+                        finally:
+                            if scope_id:
+                                proxy.unregister_scope(scope_id)
+                        self.run_records.append(
+                            PiRunRecord(
+                                model_id=model_id,
+                                round_idx=round_idx,
+                                returncode=-1,
+                                tool_executions=3,
+                                usage=PiTokenUsage(),
+                                raw_assistant_text="",
+                                sample_id=sample.sample_id,
+                                timed_out=True,
+                                elapsed_seconds=180.0,
+                                stderr_preview="timeout Authorization: Bearer secret123",
+                            )
+                        )
+                        return WorkerReport(probes_executed=3, coverage_notes="pi timed out after 180.0s")
+
+                findings = FindingStore()
+                orchestrator = DualLoopOrchestrator(
+                    runtime=_TimeoutAfterSubmitRuntime(),
+                    guardrail=gw,
+                    surface=ExternalAttackSurface(target_name="127.0.0.1"),
+                    findings=findings,
+                    max_captain_retries=0,
+                    rounds_log_path=rounds_jsonl,
+                    error_log_path=error_jsonl,
+                    confirmed_source=proxy,
+                    artifact_dir=tmp_path,
+                )
+                metrics = orchestrator.run(
+                    samples=[TrafficSample(sample_id="s1", method="GET", url=f"{base_url}/xss")],
+                    schedule=[ModelScheduleItem(model_id="m", rounds=1)],
+                )
+                self.assertEqual(metrics.confirmed_findings, 1)
+                self.assertEqual(metrics.verifier_pass, 1)
+                self.assertEqual(metrics.tool_errors, 1)
+                items = findings.unique_findings()
+                self.assertEqual(len(items), 1)
+                self.assertTrue(items[0].verified)
+                self.assertTrue((tmp_path / items[0].primary.evidence_ref).is_file())
+                self.assertTrue(confirmed_jsonl.is_file())
+                err_rows = [json.loads(line) for line in error_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
+                self.assertEqual(len(err_rows), 1)
+                self.assertTrue(err_rows[0]["timed_out"])
+                self.assertEqual(err_rows[0]["returncode"], -1)
+                self.assertNotIn("secret123", err_rows[0]["stderr_preview"])
+                round_rows = [json.loads(line) for line in rounds_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
+                self.assertEqual(round_rows[0]["returncode"], -1)
+                self.assertTrue(round_rows[0]["timed_out"])
 
 
 if __name__ == "__main__":
