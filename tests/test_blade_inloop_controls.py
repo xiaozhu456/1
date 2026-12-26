@@ -399,6 +399,78 @@ console.log(JSON.stringify(out));
             self.assertIn("hint", data)
             self.assertEqual(proxy.browser_launch_count, 0)
 
+    def test_simple_mode_skips_captain_and_reuses_inloop_negative_verdict(self) -> None:
+        from loop_pentest.engine import DualLoopOrchestrator, ModelScheduleItem
+        from loop_pentest.models import Finding, TrafficSample, WorkerReport
+        from loop_pentest.state import ExternalAttackSurface, FindingStore
+
+        class _CountingCaptain:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def review(self, **_kwargs):
+                self.calls += 1
+                raise AssertionError("Captain must not run when max_captain_retries == 0")
+
+        class _FakeVerdictSource:
+            def pop_confirmed(self, *, scope_id=None):
+                return []
+
+            def pop_inloop_verdicts(self, *, scope_id: str):
+                return [
+                    {
+                        "path": "/safe",
+                        "parameter": "q",
+                        "repro_sig": "GET http://127.0.0.1/safe?q=xss_can_12345678",
+                        "status": "negative",
+                        "reason": "escaped",
+                    }
+                ]
+
+        class _SingleFindingRuntime:
+            run_records: list = []
+
+            def run_worker(self, *, model_id, sample, clean_surface_prompt, round_idx, followup_hint, requester):
+                return WorkerReport(
+                    probes_executed=2,
+                    findings=[
+                        Finding(
+                            vuln_type="XSS",
+                            severity="high",
+                            endpoint="http://127.0.0.1/safe",
+                            parameter="q",
+                            title="cached-neg",
+                            evidence="",
+                            repro_request="GET http://127.0.0.1/safe?q=xss_can_12345678",
+                            model_id=model_id,
+                            round_idx=round_idx,
+                            evidence_marker="xss_can_12345678",
+                        )
+                    ],
+                )
+
+        gw = GuardrailGateway(ScopePolicy(allowed_hosts=("127.0.0.1",)), transport=UrllibTransport())
+        captain = _CountingCaptain()
+        findings = FindingStore()
+        orchestrator = DualLoopOrchestrator(
+            runtime=_SingleFindingRuntime(),
+            guardrail=gw,
+            surface=ExternalAttackSurface(target_name="127.0.0.1"),
+            findings=findings,
+            captain=captain,
+            max_captain_retries=0,
+            confirmed_source=_FakeVerdictSource(),
+        )
+        metrics = orchestrator.run(
+            samples=[TrafficSample(sample_id="s1", method="GET", url="http://127.0.0.1/safe?q=1")],
+            schedule=[ModelScheduleItem(model_id="m", rounds=1)],
+        )
+        self.assertEqual(captain.calls, 0)
+        self.assertEqual(metrics.verifier_fail, 1)
+        item = findings.unique_findings()[0]
+        self.assertEqual(item.primary.status, "negative")
+        self.assertIn("inloop_cached[negative]", item.verification_note)
+
 
 if __name__ == "__main__":
     unittest.main()
