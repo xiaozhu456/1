@@ -166,6 +166,89 @@ class TestCaptainMcpAndMultiRole(unittest.TestCase):
             )
             self.assertIn("pending_or_empty", status_res["result"]["content"][0]["text"])
 
+    def test_mcp_pentest_run_forwards_profile_simple_and_budgets(self) -> None:
+        from unittest.mock import patch
+        from loop_pentest.t3_bridge import PentestJobResult
+
+        tools_res = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 10, "method": "tools/list", "params": {}})
+        run_schema = next(t["inputSchema"]["properties"] for t in tools_res["result"]["tools"] if t["name"] == "pentest_run")
+        for key in (
+            "profile",
+            "simple",
+            "skill_paths",
+            "run_mode",
+            "samples_file",
+            "max_budget_tokens",
+            "max_rounds_per_sample",
+            "max_seconds_per_sample",
+        ):
+            self.assertIn(key, run_schema)
+
+        captured = {}
+
+        def _fake_run(cfg):
+            captured["cfg"] = cfg
+            return PentestJobResult(
+                issue_dir=cfg.issue_dir,
+                summary={},
+                merge_back_markdown="ok",
+                report_path=cfg.issue_dir / "report.md",
+                findings_path=cfg.issue_dir / "findings.json",
+                surface_path=cfg.issue_dir / "surface.md",
+            )
+
+        with tempfile.TemporaryDirectory() as tmpdir, patch(
+            "loop_pentest.mcp_server.run_pentest_job", side_effect=_fake_run
+        ):
+            res = handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pentest_run",
+                        "arguments": {
+                            "issue_dir": tmpdir,
+                            "urls": ["http://127.0.0.1:8080/search?q=1"],
+                            "profile": "xss",
+                            "simple": True,
+                            "run_mode": "hint-assisted",
+                            "skill_paths": ["skills/hunt-xss/SKILL.md"],
+                            "max_budget_tokens": 500000,
+                            "max_rounds_per_sample": 2,
+                            "max_seconds_per_sample": 120,
+                            "max_retries": 5,
+                        },
+                    },
+                }
+            )
+            self.assertEqual(res["result"]["content"][0]["text"], "ok")
+            cfg = captured["cfg"]
+            self.assertEqual(cfg.profile, "xss")
+            self.assertEqual(cfg.max_retries, 0)
+            self.assertEqual(cfg.run_mode, "hint-assisted")
+            self.assertEqual(cfg.skill_paths, ("skills/hunt-xss/SKILL.md",))
+            self.assertEqual(cfg.max_budget_tokens, 500000)
+            self.assertEqual(cfg.max_rounds_per_sample, 2)
+            self.assertEqual(cfg.max_seconds_per_sample, 120.0)
+
+            handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pentest_run",
+                        "arguments": {
+                            "issue_dir": tmpdir,
+                            "urls": ["http://127.0.0.1:8080/search?q=1"],
+                            "max_retries": 0,
+                        },
+                    },
+                }
+            )
+            self.assertEqual(captured["cfg"].max_retries, 0)
+
     def test_multi_role_auth_lab_with_session_vault_and_replay_flow(self) -> None:
         with MultiRoleAuthLabServer() as lab, tempfile.TemporaryDirectory() as tmpdir:
             vault = SessionVault()
