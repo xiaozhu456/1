@@ -92,7 +92,7 @@ CREATE TABLE nodes (
     triage_status        TEXT NOT NULL DEFAULT 'untriaged' CHECK (triage_status IN ('untriaged','watching','investigating','reported','ignored')),
     liveness_tier        TEXT NOT NULL DEFAULT 'unknown' CHECK (liveness_tier IN ('unknown','unreachable','tcp_only','http_err_or_blank','auth_gated','biz_alive')),
     baseline_mode        TEXT NOT NULL DEFAULT 'unknown' CHECK (baseline_mode IN ('unknown','clean_404','uniform_403','hard_lock_all','soft_404','dynamic_404','probe_error')),
-    status_class         TEXT NOT NULL DEFAULT 'unknown' CHECK (status_class IN ('unknown','ok_biz','spa_shell','soft_404','bare_server_404','framework_404','gateway_404','cdn_waf_404','generic_404','hard_block_403','app_auth_403','proxy_rule_403','redirect','server_error','non_http')),
+    status_class         TEXT NOT NULL DEFAULT 'unknown' CHECK (status_class IN ('unknown','ok_biz','spa_shell','soft_404','bare_server_404','framework_404','gateway_404','cdn_waf_404','generic_404','hard_block_403','app_auth_403','proxy_rule_403','redirect','http_4xx','server_error','non_http')),
     scan_decision        TEXT NOT NULL DEFAULT 'pending' CHECK (scan_decision IN ('pending','expand_js','probe_paths_safe','flag_middleware','flag_framework','flag_gateway','flag_auth_surface','flag_console','skip_path_enum','observe_only')),
     asset_category       TEXT NOT NULL DEFAULT 'unknown' CHECK (asset_category IN ('unknown','business_web','api_gateway','ops_console','monitoring_apm','registry_config','mq_console','cicd','debug_metrics','db_ui','unknown_edge')),
     side_tag             TEXT NOT NULL DEFAULT 'unknown' CHECK (side_tag IN ('unknown','c_side','b_side','shared_api','ops_infra')),

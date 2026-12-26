@@ -261,6 +261,38 @@ def run_scan_task(run_id: str, project_id: str, mode: str = "incremental") -> di
             store.update_scan_run(ov_run, status=ScanStatus.PENDING, stats={"source": "origin_verify"})
             origin_verify_task.delay(ov_run, project_id, None)
             auto_chained.append("origin_verify")
+
+        # 6) M3: Gated auto Favicon/Title Pivot expansion (24h cooldown, max 2 new pivots, Redis dedupe)
+        if bool(policy.get("auto_pivot_expand", True)):
+            from .plugins.mapping import MAPPING_PLUGINS
+
+            runnable_pivot_engines = [
+                pk for pk in MAPPING_PLUGINS
+                if (s := store.get_source(pk, redact_creds=False))
+                and s.get("enabled")
+                and str((s.get("credentials_json") or {}).get("api_key") or "").strip()
+            ]
+            if runnable_pivot_engines and rc.set(f"ag:autopivot:{project_id}", "1", nx=True, ex=86400):
+                pivoted_key = f"ag:pivoted:{project_id}"
+                cands = build_pivot_candidates(store, project_id, limit=8)
+                picked: list[dict[str, Any]] = []
+                for c in cands:
+                    ck = f"{c['intent_type']}:{c['value']}"
+                    if rc.sismember(pivoted_key, ck):
+                        continue
+                    picked.append(c)
+                    if len(picked) >= 2:
+                        break
+                if picked:
+                    for c in picked:
+                        ck = f"{c['intent_type']}:{c['value']}"
+                        rc.sadd(pivoted_key, ck)
+                        pv_run = store.create_scan_run(project_id, mode="pivot_mapping", trigger_type="manual")
+                        multi_mapping_task.delay(pv_run, project_id, runnable_pivot_engines, c["intent_type"], c["value"], False)
+                    rc.expire(pivoted_key, 86400 * 30)
+                    auto_chained.append(f"pivot_expand({len(picked)})")
+                else:
+                    rc.delete(f"ag:autopivot:{project_id}")
     if auto_chained:
         res["auto_chained_cli"] = auto_chained
     return res

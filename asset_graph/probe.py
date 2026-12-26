@@ -841,7 +841,7 @@ def classify_service(
                     "tcp_banner": "",
                     "tcp_proto": str(binfo.get("proto") or ""),
                     "block_layer": "none",
-                    "status_class": StatusClass.UNKNOWN,
+                    "status_class": StatusClass.NON_HTTP,
                     "scan_decision": ScanDecision.OBSERVE_ONLY,
                     "asset_category": AssetCategory.UNKNOWN,
                     "auth_scheme": AuthScheme.UNKNOWN,
@@ -1050,6 +1050,17 @@ def classify_service(
             status_class = StatusClass.GENERIC_404
             scan_decision = ScanDecision.PROBE_PATHS_SAFE if baseline_mode == BaselineMode.CLEAN_404 else ScanDecision.OBSERVE_ONLY
             rule_id = "fallback_generic_404"
+    elif root_resp.status == 400 and (
+        "plain http request was sent to https" in root_text.lower()
+        or "sent to https port" in root_text.lower()
+    ):
+        status_class = StatusClass.NON_HTTP
+        scan_decision = ScanDecision.OBSERVE_ONLY
+        rule_id = "fallback_tls_port_plain_http"
+    elif 400 <= root_resp.status < 500:
+        status_class = StatusClass.HTTP_4XX
+        scan_decision = ScanDecision.OBSERVE_ONLY
+        rule_id = f"fallback_http_{root_resp.status}"
     else:
         status_class = StatusClass.UNKNOWN
         scan_decision = ScanDecision.OBSERVE_ONLY
@@ -1106,6 +1117,12 @@ def classify_service(
             http_substate = "redirect_https"
         else:
             http_substate = "redirect"
+    elif status_class == StatusClass.NON_HTTP:
+        liveness = LivenessTier.HTTP_ERR_OR_BLANK
+        http_substate = "tls_port_plain_http"
+    elif status_class == StatusClass.HTTP_4XX:
+        liveness = LivenessTier.HTTP_ERR_OR_BLANK
+        http_substate = f"http_{root_resp.status}"
     else:
         liveness = LivenessTier.HTTP_ERR_OR_BLANK
         http_substate = "other_http_err"

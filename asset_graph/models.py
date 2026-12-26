@@ -118,6 +118,7 @@ class StatusClass(StrEnum):
     APP_AUTH_403 = "app_auth_403"
     PROXY_RULE_403 = "proxy_rule_403"
     REDIRECT = "redirect"
+    HTTP_4XX = "http_4xx"
     SERVER_ERROR = "server_error"
     NON_HTTP = "non_http"
 

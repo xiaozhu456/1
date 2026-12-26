@@ -305,6 +305,64 @@ async def import_seeds_file(
     return _ingest_seeds_into_project(_store(), pid, text, file.filename or "upload", fmt, auto_run)
 
 
+@app.post("/api/v1/projects/{pid}/import/client-package")
+async def import_client_package(
+    pid: str,
+    auto_run: bool = Form(False),
+    file: UploadFile = File(...),
+    _user: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    """Parse an uploaded APK / AAB / IPA / ZIP / unencrypted .wxapkg in memory and ingest discovered domains/URLs."""
+    from ..plugins.client_extractor import MAX_UPLOAD_BYTES, extract_client_package
+    from ..worker import _scope_from_project
+
+    store = _store()
+    proj = store.get_project(pid)
+    if not proj:
+        raise HTTPException(status_code=404, detail="project not found")
+    raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"文件超过大小上限 ({MAX_UPLOAD_BYTES // (1024 * 1024)} MiB)")
+    try:
+        parsed = extract_client_package(file.filename or "package.zip", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    guard = AssetScopeGuard(_scope_from_project(proj))
+    seeds = parsed.pop("seeds", [])
+    run_id = store.create_scan_run(pid, mode="incremental", trigger_type="import") if auto_run and seeds else None
+    counts = {"in_scope": 0, "out_of_scope_clue": 0, "denied": 0}
+    for s in seeds:
+        if s.kind == NodeKind.SERVICE:
+            st = guard.classify_url(s.value)
+            svc_key, host, port, _ = normalize_service_url(s.value)
+            store.upsert_node(
+                pid, NodeKind.SERVICE, svc_key, scope_status=st, source=s.source,
+                is_shadow_candidate=True,
+                props_patch={"host": host, "port": port, "env_tag": infer_env_tag(host), **s.extra_props},
+            )
+            if run_id and st == ScopeStatus.IN_SCOPE:
+                store.enqueue_frontier(pid, run_id, "service", svc_key, depth=0, priority=10, source_ref=s.evidence_ref, trigger_reason="client_pkg_seed")
+        else:
+            st = guard.classify_host(s.value)
+            store.upsert_node(
+                pid, NodeKind.DOMAIN, s.value, scope_status=st, source=s.source,
+                is_shadow_candidate=True,
+                props_patch={"env_tag": infer_env_tag(s.value), **s.extra_props},
+            )
+            if run_id and st == ScopeStatus.IN_SCOPE:
+                store.enqueue_frontier(pid, run_id, "domain", s.value, depth=0, priority=8, source_ref=s.evidence_ref, trigger_reason="client_pkg_seed")
+        counts[st.value] += 1
+    if run_id:
+        run_scan_task.delay(run_id, pid, "incremental")
+    return {
+        **parsed,
+        "imported": len(seeds),
+        "scope_counts": counts,
+        "run_id": run_id,
+    }
+
+
 @app.post("/api/v1/projects/{pid}/imports/text")
 def import_seeds_raw(pid: str, req: ImportTextReq, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     return _ingest_seeds_into_project(_store(), pid, req.content, req.source_name, req.fmt, req.auto_run)

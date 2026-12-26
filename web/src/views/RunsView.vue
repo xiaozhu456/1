@@ -383,6 +383,31 @@ async function uploadFile(ev: Event) {
   if (res.run_id) connectSSE(res.run_id)
 }
 
+const clientPkgResult = ref<any>(null)
+const clientPkgUploading = ref(false)
+
+async function uploadClientPkg(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const f = input.files?.[0]
+  if (!f || !props.projectId) return
+  clientPkgUploading.value = true
+  try {
+    const fd = new FormData()
+    fd.append('auto_run', String(autoRun.value))
+    fd.append('file', f)
+    const res = await api.importClientPackage(props.projectId, fd)
+    clientPkgResult.value = res
+    ElMessage.success(`客户端包解析完成：提取 ${res.domains?.length || 0} 域名 / ${res.urls?.length || 0} URL / ${res.api_paths?.length || 0} API 路径，已入库 ${res.imported} 条`)
+    refresh()
+    if (res.run_id) connectSSE(res.run_id)
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || err?.message || '客户端包解析失败')
+  } finally {
+    clientPkgUploading.value = false
+    input.value = ''
+  }
+}
+
 async function trigger(mode: string) {
   if (mode === 'passive_only') {
     if (!passiveDomain.value.trim()) {
@@ -483,6 +508,24 @@ onBeforeUnmount(() => {
         <div style="margin-top:10px;display:flex;gap:8px;align-items:center">
           <el-button type="primary" size="small" @click="submitTextImport">提交并执行</el-button>
           <span style="font-size:12px;color:#94a3b8">只处理当前项目「允许范围」内的目标</span>
+        </div>
+        <div style="margin-top:12px;padding-top:10px;border-top:1px dashed #cbd5e1">
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <span style="font-size:12px;font-weight:600;color:#334155">APK / 小程序包直传解析（内存解析，不落盘）:</span>
+            <input type="file" accept=".apk,.aab,.ipa,.zip,.wxapkg" :disabled="clientPkgUploading" @change="uploadClientPkg" style="font-size:12px" />
+            <span v-if="clientPkgUploading" style="font-size:12px;color:#2563eb">解析中...</span>
+          </div>
+          <div style="font-size:11px;color:#64748b;margin-top:4px">支持 .apk / .aab / .ipa / .zip / 未加密 .wxapkg（上限 30 MiB），自动提取 URL、域名、API 路径、云存储桶、WebSocket 及脱敏凭据线索</div>
+          <div v-if="clientPkgResult" style="margin-top:8px;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:12px">
+            <strong>{{ clientPkgResult.filename }}</strong>（{{ clientPkgResult.package_type }}，扫描 {{ clientPkgResult.scanned_entries }} 文件）·
+            域名 <strong>{{ clientPkgResult.domains?.length || 0 }}</strong> ·
+            URL <strong>{{ clientPkgResult.urls?.length || 0 }}</strong> ·
+            API 路径 <strong>{{ clientPkgResult.api_paths?.length || 0 }}</strong> ·
+            云桶 <strong>{{ clientPkgResult.cloud_urls?.length || 0 }}</strong> ·
+            WS <strong>{{ clientPkgResult.ws_urls?.length || 0 }}</strong> ·
+            敏感线索 <strong>{{ clientPkgResult.secret_hints?.length || 0 }}</strong> ·
+            入库 <strong>{{ clientPkgResult.imported }}</strong>
+          </div>
         </div>
       </div>
 

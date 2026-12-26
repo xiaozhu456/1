@@ -74,6 +74,7 @@ export const api = {
   cancelRun: (rid: string) => http.post(`/runs/${rid}/cancel`).then((r) => r.data),
   importText: (pid: string, payload: any) => http.post(`/projects/${pid}/imports/text`, payload).then((r) => r.data),
   importFile: (pid: string, form: FormData) => http.post(`/projects/${pid}/imports`, form).then((r) => r.data),
+  importClientPackage: (pid: string, form: FormData) => http.post(`/projects/${pid}/import/client-package`, form, { timeout: 60000 }).then((r) => r.data),
 
   listSources: () => http.get('/sources').then((r) => r.data),
   updateSource: (plugin_key: string, patch: any) => http.put(`/sources/${plugin_key}`, patch).then((r) => r.data),

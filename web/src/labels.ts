@@ -33,6 +33,7 @@ export const STATUS_CLASS_LABEL: Record<string, string> = {
   app_auth_403: '业务鉴权 403',
   proxy_rule_403: '反代限制 403',
   redirect: '重定向跳转',
+  http_4xx: 'HTTP 4xx 异常',
   server_error: '服务端报错/502',
   non_http: '非 HTTP 协议',
 }

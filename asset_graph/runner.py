@@ -311,6 +311,7 @@ class AssetGraphRunner:
                 signal.signal(signal.SIGTERM, _handle_stop)
 
         had_failures = False
+        failure_samples: list[str] = []
         cancelled = False
         processed = 0
         workers = self.probe_concurrency if hasattr(self.store, "_session") else 1
@@ -335,6 +336,9 @@ class AssetGraphRunner:
                 return False, kind, key, depth
             except Exception as exc:
                 self.store.mark_frontier(item["id"], FrontierStatus.FAILED_PERMANENT, str(exc))
+                with self._state_lock:
+                    if len(failure_samples) < 5:
+                        failure_samples.append(f"{kind}:{key}:{type(exc).__name__}:{str(exc)[:80]}")
                 return True, kind, key, depth
 
         def _emit_progress(kind: str, key: str, depth: int) -> None:
@@ -424,12 +428,16 @@ class AssetGraphRunner:
             **corr_stats,
         }
         final_status = ScanStatus.CANCELLED if cancelled else (ScanStatus.PARTIAL_FAILED if had_failures else ScanStatus.COMPLETED)
+        err_summary = "; ".join(failure_samples[:5]) if final_status == ScanStatus.PARTIAL_FAILED else ""
+        if final_status == ScanStatus.PARTIAL_FAILED and not err_summary:
+            err_summary = "one or more frontier items failed without exception details"
         self.store.update_scan_run(
             run_id,
             status=final_status,
             stats=stats,
             seed_fanout=seed_fanout,
             requests_used=self.guard.total_requests_used,
+            error_summary=err_summary[:800] if err_summary else None,
             finished_at=utc_now_iso(),
         )
         if cancelled:

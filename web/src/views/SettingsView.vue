@@ -29,7 +29,7 @@ const autoMultiMapping = ref(true)
 const autoAiTriage = ref(true)
 const autoMetaHarvest = ref(true)
 const autoOriginVerify = ref(true)
-const autoPivotExpand = ref(false)
+const autoPivotExpand = ref(true)
 
 async function loadAll() {
   const [srcs, sups, bls, rl] = await Promise.all([
@@ -58,7 +58,7 @@ async function loadAll() {
     autoAiTriage.value = proj.value?.policy_json?.auto_ai_triage !== false
     autoMetaHarvest.value = proj.value?.policy_json?.auto_meta_harvest !== false
     autoOriginVerify.value = proj.value?.policy_json?.auto_origin_verify !== false
-    autoPivotExpand.value = Boolean(proj.value?.policy_json?.auto_pivot_expand)
+    autoPivotExpand.value = proj.value?.policy_json?.auto_pivot_expand !== false
   }
 }
 
@@ -404,7 +404,7 @@ function isKeyPlugin(key: string) {
           </el-form-item>
           <el-form-item label="自动二轮指纹横向">
             <el-switch v-model="autoPivotExpand" />
-            <span style="margin-left:10px;font-size:12px;color:#64748b">默认关闭防烧配额；可在「导入资产与任务 → 高区分度指纹推荐」里手动点选反查</span>
+            <span style="margin-left:10px;font-size:12px;color:#64748b">默认开启（24h 冷却、每次最多 2 个去重高区分度指纹，结果默认落边缘视图防误报/防烧配额）</span>
           </el-form-item>
           <el-form-item>
             <el-button type="primary" @click="saveProject">保存项目配置</el-button>
