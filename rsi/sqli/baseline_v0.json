@@ -13,7 +13,7 @@
   "skill_sha256": "1bc1129b00df130f9aec2c469f35f567ddb8ec2a63b043b199df50a59ea7bce4",
   "skill_lines": 77,
   "verifier_path": "loop_pentest/verifiers/sqli_verifier.py",
-  "verifier_sha256": "04416053a93f4084d6418fa5552fa924b168681a3c831b31d8c97860ae0295bf",
+  "verifier_sha256": "6f99fce37e8705d5a5511cb4e9ca3e25d9765ee8bd5126c67b42fcdc5bf3adc4",
   "tp": 2,
   "fn": 0,
   "fp": 0,
@@ -142,5 +142,50 @@
   "elapsed_seconds": 146.909,
   "source_snapshot": "rsi/sqli/juiceshop_ablation_v1.json",
   "raw_wire_bundle": "rsi/sqli/juiceshop_wire_before_after.json",
-  "note": "Matches working-tree hunt-sqli/SKILL.md (77L, incl. review-only appendix) and fail-closed SqliVerifier. Replaces pre-review-only synthetic live_v3_regression.json baseline."
+  "note": "Matches working-tree hunt-sqli/SKILL.md (77L, incl. review-only appendix) and fail-closed SqliVerifier. Replaces pre-review-only synthetic live_v3_regression.json baseline.",
+  "hard_v2_snapshot": "rsi/sqli/hard_v2_order_limit.json",
+  "hard_v2_summary": {
+    "repeats": 3,
+    "worker_discovery_rate": {
+      "mean": 0.917,
+      "min": 0.75,
+      "max": 1.0
+    },
+    "tp": {
+      "mean": 2.333,
+      "min": 2.0,
+      "max": 3.0
+    },
+    "false_negative_as_safe": {
+      "mean": 0.333,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "fp": {
+      "mean": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    },
+    "unresolved_vuln": {
+      "mean": 1.333,
+      "min": 1.0,
+      "max": 2.0
+    },
+    "tokens_incl_cache": {
+      "mean": 477162.333,
+      "min": 471131.0,
+      "max": 489121.0
+    },
+    "worker_uncached_in_plus_out": {
+      "mean": 87627.667,
+      "min": 78285.0,
+      "max": 102283.0
+    },
+    "elapsed_seconds": {
+      "mean": 116.631,
+      "min": 108.393,
+      "max": 132.717
+    },
+    "tool_errors_total": 0
+  }
 }

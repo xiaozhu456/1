@@ -60,3 +60,17 @@
   - `HARD-2ND-vuln`（二次注入）：**9/9 `candidate`**（未误杀为 `negative`）。
   - `HARD-ORD-vuln`（`ORDER BY`）：**8/9 误标 `negative`**、`HARD-LIM-vuln`（`LIMIT`）：**2/9 误标 `negative`** — 根因是两者不在 `WHERE` 布尔探针语法内且目标吞掉 `sqlite3.Error` 返回空 `200`。
   - 后续迭代应优先在 `sqli_verifier.py` 补充 `ORDER BY` 序差 / `LIMIT` 计数差 / 二次注入 `setup_request` 支持，并严守五道门禁。
+
+## v4（`sqli_verifier.py` 补充 `ORDER BY CASE` 与 `LIMIT` 算术差分探针）
+
+- 日期：2026-12-27。
+- 改动（零修改 `SKILL.md`）：
+  - `loop_pentest/verifiers/sqli_verifier.py`：新增 `order_by_case`（`(CASE WHEN 1=1 THEN <col> END) ASC/DESC` + `2=2` 重复验证，严校同元素多重集异序，白名单零误报）、`limit_expr`（`1+(n-1)` / `1+0` / `0+n` 算术差分，穿透前缀数字强转与空 200 吞错）；在 `_extract_clean_baseline()` 中前置识别 `LIMIT` 算术与 `ORDER BY CASE/DESC` 变异种子。
+  - `tests/test_sqli_soundness.py`：新增 `test_order_by_and_limit_soundness_and_mutated_seeds`（3 passed, 11 subtests passed）。
+- `hard` 分片 `k=3` 复跑对比（`rsi/sqli/hard_v2_order_limit.json`，`runtime_trimmed`，`pi@magpie/auto/deepseek-v4.1-flash:1`）：
+  - `tp`：`1.000 [1–1]` → **`2.333 [2–3]`（`+133.3%`，区间无重叠）**
+  - `worker_discovery_rate`：`0.667 [0.50–0.75]` → **`0.917 [0.75–1.00]`**
+  - `false_negative_as_safe`：`1.333 [1–2]` → **`0.333 [0–1]`（`-75.0%`）**；`fp = 0`；`tool_errors = 0`
+  - `tokens_incl_cache`：`558,117 [535,722–587,358]` → **`477,162 [471,131–489,121]`（`-14.5%`，区间无重叠）**
+  - `elapsed_seconds`：`135.2s [114.3–153.1s]` → **`116.6s [108.4–132.7s]`（`-13.8%`）**
+  - 逐例：`HARD-ORD-vuln` **`0/3 negative → 3/3 confirmed`**（`HARD-ORD-safe` 3/3 `negative`）；`HARD-BLIND-vuln` **3/3 `confirmed`**；`HARD-LIM-vuln` `1 confirmed / 1 candidate / 1 negative`；`HARD-2ND-vuln` 3/3 `candidate`。
