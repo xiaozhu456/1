@@ -73,6 +73,34 @@ class TestRsiDigestAndEvalGate(unittest.TestCase):
             classify_finding(
                 {
                     "status": "candidate",
+                    "block_layer": "authz",
+                    "verification_note": "blocked by guardrail: QPS rate limit exceeded",
+                }
+            ),
+            ("tool_or_verifier_bug", "qps_rate_limited"),
+        )
+        self.assertEqual(
+            classify_finding(
+                {
+                    "status": "candidate",
+                    "verification_note": "true payload failed: request_error:GuardrailViolation",
+                }
+            ),
+            ("tool_or_verifier_bug", "guardrail_blocked"),
+        )
+        self.assertEqual(
+            classify_finding(
+                {
+                    "status": "candidate",
+                    "verification_note": "parameter not found in request; cannot build control",
+                }
+            ),
+            ("tool_or_verifier_bug", "unparseable_request"),
+        )
+        self.assertEqual(
+            classify_finding(
+                {
+                    "status": "candidate",
                     "block_layer": "",
                     "verification_note": "raw payload reflection present but no browser execution observed",
                 }
