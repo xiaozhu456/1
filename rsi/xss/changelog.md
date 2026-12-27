@@ -98,6 +98,12 @@
   - `rsi/xss/verifier_holdout_v5.json`：`tp=2 fn=0 fp=0 tn=2 unresolved=0`（`21.38s`）。
 - **实测性能新发现（打破假设）**：共享 Chromium 只省掉了 `~0.4s/题` 的启动开销；**76% 的耗时（`130s / 170s`）实际浪费在 13 个 `safe` 用例上**（每个 `safe` 约 `10.0s`，而 `vuln` 仅 `~2.7s`），根因是未触发时固定跑满 `control` + `payload` + 2 条 `fallback` 的轮询窗口（`800ms + 1500ms`），即使响应里已确认 `html.escape(quote=True)`。下一轮提速应优先砍掉“已确认转义仍跑 fallback”和缩短无触发轮询，目标将 26 题压到 `< 50s`。
 
+## 健全性契约对齐（`unresolved_reason` + 五道门禁接入）
+
+- 日期：2026-12-27。
+- `loop_pentest/verifiers/xss_verifier.py`：所有 `candidate` 出口补齐结构化 `unresolved_reason`（`control_also_triggered` / `browser_error_or_timeout` / `missing_exec_condition` / `l2_browser_required` / `inconclusive`），不再与 `negative(html_escape|csp|sanitizer)` 混同。
+- 锁定 `holdout` 门禁复测：`tp=2 fn=0 fp=0 tn=2 unresolved=0`、`false_negative_as_safe=0`、`verifier_sha256: 8e2c72322a472ca8d44ffc97844fe31f5c0b0ccd29c52611751209a9ad1be69f`，耗时 `4.69s`。
+
 ## STAGE-004 + Stage B（验真 5.4× 加速 + 多参数/外链JS切片 + SessionVault 浏览器鉴权 + realworld 靶场）
 
 - 日期：2026-12-25。

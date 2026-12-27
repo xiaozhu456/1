@@ -46,3 +46,17 @@
     - `core_only_no_sqli_skill`（仅 `core.md` 106L）：`worker_discovery=1.0`，`pre_fix replay tp=0.33 [0–1], fn_as_safe=1.67` → `post_fix live tp=2.0 [2–2], fn_as_safe=0.0, fp=0.0`；均值 `207,378` tot tok（`39,058` uncached+out），`108.8s`。
     - 结论：基础 `LIKE`/登录 SQLi 已对 `deepseek-v4.1-flash + core.md` 饱和，当前 `hunt-sqli/SKILL.md` 在这组目标上无召回优势且多消耗 `+44.3%` uncached+out tokens / `+35.0%` 耗时；后续专项增益必须在更难 SQLi 场景（`ORDER BY`/`LIMIT`/盲注/二次注入）上验证。
 - `rsi/sqli/baseline_v0.json` 已更新对齐当前工作树 `skill_sha256` 与 `verifier_sha256`。
+
+## v3 实验记录（Phase 3：非饱和 `hard` 4 对难例 `k=3` 三路消融）
+
+- 日期：2026-12-27。
+- 数据：`rsi/sqli/hard_ablation_v1.json`（真 `sqlite3` `benchmarks/sqli_hard_lab.py`，`ORDER BY` / `LIMIT` / 静默纯布尔盲注 / 二次注入；`pi@magpie/auto/deepseek-v4.1-flash:1`，`concurrency=2`）。
+- 三路对比（`k=3`）：
+  - `full_with_review_only`（未裁剪）：`disc=0.75 [0.75–0.75]`、`tp=1.333 [1–2]`、`fn_safe=0.667 [0–1]`、`fp=0`、`uo=89,820 [73,454–116,282]`、`tot=560,670`、`elapsed=134.2s`。
+  - `core_only`（仅 `core.md`）：`disc=0.667 [0.5–0.75]`、`tp=1.0 [1–1]`、`fn_safe=1.333 [1–2]`、`fp=0`、`uo=100,744 [86,019–111,080]`、`tot=578,419`、`elapsed=148.1s`。
+  - `runtime_trimmed`（Phase 1 运行态自动剥离 `review-only`）：`disc=0.667 [0.5–0.75]`、`tp=1.0 [1–1]`、`fn_safe=1.333 [1–2]`、`fp=0`、`uo=76,205 [66,714–88,926]`（较 `full` **`-15.2%`**，较 `core_only` **`-24.4%`**）、`tot=558,117`、`elapsed=135.2s`。
+- 逐类诊断（暴露下一轮**验证器代码**待修项，绝不污染 `SKILL.md`）：
+  - `HARD-BLIND-vuln`（吞报错纯布尔盲注）：**9/9 `confirmed`**。
+  - `HARD-2ND-vuln`（二次注入）：**9/9 `candidate`**（未误杀为 `negative`）。
+  - `HARD-ORD-vuln`（`ORDER BY`）：**8/9 误标 `negative`**、`HARD-LIM-vuln`（`LIMIT`）：**2/9 误标 `negative`** — 根因是两者不在 `WHERE` 布尔探针语法内且目标吞掉 `sqlite3.Error` 返回空 `200`。
+  - 后续迭代应优先在 `sqli_verifier.py` 补充 `ORDER BY` 序差 / `LIMIT` 计数差 / 二次注入 `setup_request` 支持，并严守五道门禁。

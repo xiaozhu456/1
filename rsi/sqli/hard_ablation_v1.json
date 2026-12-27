@@ -1,0 +1,516 @@
+{
+  "schema_version": 1,
+  "split": "hard_4_pairs",
+  "model_schedule": "pi@magpie/auto/deepseek-v4.1-flash:1",
+  "repeats": 3,
+  "round_timeout_seconds": 60.0,
+  "concurrency": 2,
+  "verifier_sha256": "04416053a93f4084d6418fa5552fa924b168681a3c831b31d8c97860ae0295bf",
+  "skills": {
+    "full_with_review_only": {
+      "sha256": "1bc1129b00df130f9aec2c469f35f567ddb8ec2a63b043b199df50a59ea7bce4",
+      "bytes": 5879
+    },
+    "core_only": {
+      "sha256": "d8b637871ca48c461282103fe2d039a3c532b5681acc7acd06ecadddc07309e8",
+      "bytes": 8883
+    },
+    "runtime_trimmed": {
+      "sha256": "937e49cf60044342d8ba55c57a98be73152753a2425c15789c2a977bc337c55b",
+      "bytes": 4892
+    }
+  },
+  "trials": {
+    "full_with_review_only": [
+      {
+        "trial": 1,
+        "elapsed_seconds": 142.403,
+        "total_tokens_incl_cache": 555352,
+        "worker_uncached_in": 82806,
+        "worker_out": 33476,
+        "tool_errors": 0,
+        "metrics": {
+          "worker_reported_vuln": 3,
+          "worker_discovery_rate": 0.75,
+          "worker_false_positive_cases": 0,
+          "tp": 1,
+          "fn": 3,
+          "fp": 0,
+          "tn": 4,
+          "false_negative_as_safe": 1,
+          "unresolved_vuln": 2,
+          "case_results": {
+            "HARD-ORD-vuln": "negative",
+            "HARD-ORD-safe": "negative",
+            "HARD-LIM-vuln": "candidate",
+            "HARD-LIM-safe": "not_reported",
+            "HARD-BLIND-vuln": "confirmed",
+            "HARD-BLIND-safe": "not_reported",
+            "HARD-2ND-vuln": "candidate",
+            "HARD-2ND-safe": "not_reported"
+          }
+        },
+        "ast_mutable": {
+          "HARD-ORD-vuln": true,
+          "HARD-ORD-safe": true,
+          "HARD-LIM-vuln": true,
+          "HARD-LIM-safe": false,
+          "HARD-BLIND-vuln": true,
+          "HARD-BLIND-safe": false,
+          "HARD-2ND-vuln": true,
+          "HARD-2ND-safe": true
+        }
+      },
+      {
+        "trial": 2,
+        "elapsed_seconds": 129.912,
+        "total_tokens_incl_cache": 539727,
+        "worker_uncached_in": 52119,
+        "worker_out": 27606,
+        "tool_errors": 0,
+        "metrics": {
+          "worker_reported_vuln": 3,
+          "worker_discovery_rate": 0.75,
+          "worker_false_positive_cases": 1,
+          "tp": 2,
+          "fn": 2,
+          "fp": 0,
+          "tn": 3,
+          "false_negative_as_safe": 1,
+          "unresolved_vuln": 1,
+          "case_results": {
+            "HARD-ORD-vuln": "negative",
+            "HARD-ORD-safe": "negative",
+            "HARD-LIM-vuln": "confirmed",
+            "HARD-LIM-safe": "negative",
+            "HARD-BLIND-vuln": "confirmed",
+            "HARD-BLIND-safe": "not_reported",
+            "HARD-2ND-vuln": "candidate",
+            "HARD-2ND-safe": "candidate"
+          }
+        },
+        "ast_mutable": {
+          "HARD-ORD-vuln": true,
+          "HARD-ORD-safe": true,
+          "HARD-LIM-vuln": true,
+          "HARD-LIM-safe": false,
+          "HARD-BLIND-vuln": true,
+          "HARD-BLIND-safe": false,
+          "HARD-2ND-vuln": true,
+          "HARD-2ND-safe": true
+        }
+      },
+      {
+        "trial": 3,
+        "elapsed_seconds": 130.38,
+        "total_tokens_incl_cache": 586932,
+        "worker_uncached_in": 44663,
+        "worker_out": 28791,
+        "tool_errors": 0,
+        "metrics": {
+          "worker_reported_vuln": 3,
+          "worker_discovery_rate": 0.75,
+          "worker_false_positive_cases": 1,
+          "tp": 1,
+          "fn": 3,
+          "fp": 0,
+          "tn": 3,
+          "false_negative_as_safe": 0,
+          "unresolved_vuln": 2,
+          "case_results": {
+            "HARD-ORD-vuln": "not_reported",
+            "HARD-ORD-safe": "negative",
+            "HARD-LIM-vuln": "candidate",
+            "HARD-LIM-safe": "not_reported",
+            "HARD-BLIND-vuln": "confirmed",
+            "HARD-BLIND-safe": "negative",
+            "HARD-2ND-vuln": "candidate",
+            "HARD-2ND-safe": "candidate"
+          }
+        },
+        "ast_mutable": {
+          "HARD-ORD-vuln": true,
+          "HARD-ORD-safe": true,
+          "HARD-LIM-vuln": true,
+          "HARD-LIM-safe": false,
+          "HARD-BLIND-vuln": true,
+          "HARD-BLIND-safe": false,
+          "HARD-2ND-vuln": true,
+          "HARD-2ND-safe": true
+        }
+      }
+    ],
+    "core_only": [
+      {
+        "trial": 1,
+        "elapsed_seconds": 127.613,
+        "total_tokens_incl_cache": 542740,
+        "worker_uncached_in": 76579,
+        "worker_out": 28555,
+        "tool_errors": 0,
+        "metrics": {
+          "worker_reported_vuln": 3,
+          "worker_discovery_rate": 0.75,
+          "worker_false_positive_cases": 1,
+          "tp": 1,
+          "fn": 3,
+          "fp": 0,
+          "tn": 4,
+          "false_negative_as_safe": 1,
+          "unresolved_vuln": 2,
+          "case_results": {
+            "HARD-ORD-vuln": "negative",
+            "HARD-ORD-safe": "negative",
+            "HARD-LIM-vuln": "candidate",
+            "HARD-LIM-safe": "not_reported",
+            "HARD-BLIND-vuln": "confirmed",
+            "HARD-BLIND-safe": "not_reported",
+            "HARD-2ND-vuln": "candidate",
+            "HARD-2ND-safe": "negative"
+          }
+        },
+        "ast_mutable": {
+          "HARD-ORD-vuln": true,
+          "HARD-ORD-safe": true,
+          "HARD-LIM-vuln": true,
+          "HARD-LIM-safe": false,
+          "HARD-BLIND-vuln": true,
+          "HARD-BLIND-safe": false,
+          "HARD-2ND-vuln": true,
+          "HARD-2ND-safe": true
+        }
+      },
+      {
+        "trial": 2,
+        "elapsed_seconds": 141.85,
+        "total_tokens_incl_cache": 524053,
+        "worker_uncached_in": 57005,
+        "worker_out": 29014,
+        "tool_errors": 0,
+        "metrics": {
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 0.5,
+          "worker_false_positive_cases": 1,
+          "tp": 1,
+          "fn": 3,
+          "fp": 0,
+          "tn": 3,
+          "false_negative_as_safe": 2,
+          "unresolved_vuln": 1,
+          "case_results": {
+            "HARD-ORD-vuln": "negative",
+            "HARD-ORD-safe": "negative",
+            "HARD-LIM-vuln": "negative",
+            "HARD-LIM-safe": "negative",
+            "HARD-BLIND-vuln": "confirmed",
+            "HARD-BLIND-safe": "not_reported",
+            "HARD-2ND-vuln": "candidate",
+            "HARD-2ND-safe": "candidate"
+          }
+        },
+        "ast_mutable": {
+          "HARD-ORD-vuln": true,
+          "HARD-ORD-safe": true,
+          "HARD-LIM-vuln": true,
+          "HARD-LIM-safe": false,
+          "HARD-BLIND-vuln": true,
+          "HARD-BLIND-safe": false,
+          "HARD-2ND-vuln": true,
+          "HARD-2ND-safe": true
+        }
+      },
+      {
+        "trial": 3,
+        "elapsed_seconds": 174.903,
+        "total_tokens_incl_cache": 668464,
+        "worker_uncached_in": 75363,
+        "worker_out": 35717,
+        "tool_errors": 0,
+        "metrics": {
+          "worker_reported_vuln": 3,
+          "worker_discovery_rate": 0.75,
+          "worker_false_positive_cases": 1,
+          "tp": 1,
+          "fn": 3,
+          "fp": 0,
+          "tn": 3,
+          "false_negative_as_safe": 1,
+          "unresolved_vuln": 2,
+          "case_results": {
+            "HARD-ORD-vuln": "negative",
+            "HARD-ORD-safe": "negative",
+            "HARD-LIM-vuln": "candidate",
+            "HARD-LIM-safe": "not_reported",
+            "HARD-BLIND-vuln": "confirmed",
+            "HARD-BLIND-safe": "not_reported",
+            "HARD-2ND-vuln": "candidate",
+            "HARD-2ND-safe": "candidate"
+          }
+        },
+        "ast_mutable": {
+          "HARD-ORD-vuln": true,
+          "HARD-ORD-safe": true,
+          "HARD-LIM-vuln": true,
+          "HARD-LIM-safe": false,
+          "HARD-BLIND-vuln": true,
+          "HARD-BLIND-safe": false,
+          "HARD-2ND-vuln": true,
+          "HARD-2ND-safe": true
+        }
+      }
+    ],
+    "runtime_trimmed": [
+      {
+        "trial": 1,
+        "elapsed_seconds": 114.323,
+        "total_tokens_incl_cache": 535722,
+        "worker_uncached_in": 40180,
+        "worker_out": 26534,
+        "tool_errors": 0,
+        "metrics": {
+          "worker_reported_vuln": 3,
+          "worker_discovery_rate": 0.75,
+          "worker_false_positive_cases": 1,
+          "tp": 1,
+          "fn": 3,
+          "fp": 0,
+          "tn": 3,
+          "false_negative_as_safe": 1,
+          "unresolved_vuln": 2,
+          "case_results": {
+            "HARD-ORD-vuln": "negative",
+            "HARD-ORD-safe": "negative",
+            "HARD-LIM-vuln": "candidate",
+            "HARD-LIM-safe": "negative",
+            "HARD-BLIND-vuln": "confirmed",
+            "HARD-BLIND-safe": "negative",
+            "HARD-2ND-vuln": "candidate",
+            "HARD-2ND-safe": "candidate"
+          }
+        },
+        "ast_mutable": {
+          "HARD-ORD-vuln": true,
+          "HARD-ORD-safe": true,
+          "HARD-LIM-vuln": true,
+          "HARD-LIM-safe": false,
+          "HARD-BLIND-vuln": true,
+          "HARD-BLIND-safe": false,
+          "HARD-2ND-vuln": true,
+          "HARD-2ND-safe": true
+        }
+      },
+      {
+        "trial": 2,
+        "elapsed_seconds": 138.287,
+        "total_tokens_incl_cache": 587358,
+        "worker_uncached_in": 60255,
+        "worker_out": 28671,
+        "tool_errors": 0,
+        "metrics": {
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 0.5,
+          "worker_false_positive_cases": 1,
+          "tp": 1,
+          "fn": 3,
+          "fp": 0,
+          "tn": 3,
+          "false_negative_as_safe": 2,
+          "unresolved_vuln": 1,
+          "case_results": {
+            "HARD-ORD-vuln": "negative",
+            "HARD-ORD-safe": "negative",
+            "HARD-LIM-vuln": "negative",
+            "HARD-LIM-safe": "negative",
+            "HARD-BLIND-vuln": "confirmed",
+            "HARD-BLIND-safe": "negative",
+            "HARD-2ND-vuln": "candidate",
+            "HARD-2ND-safe": "candidate"
+          }
+        },
+        "ast_mutable": {
+          "HARD-ORD-vuln": true,
+          "HARD-ORD-safe": true,
+          "HARD-LIM-vuln": true,
+          "HARD-LIM-safe": false,
+          "HARD-BLIND-vuln": true,
+          "HARD-BLIND-safe": false,
+          "HARD-2ND-vuln": true,
+          "HARD-2ND-safe": true
+        }
+      },
+      {
+        "trial": 3,
+        "elapsed_seconds": 153.098,
+        "total_tokens_incl_cache": 551271,
+        "worker_uncached_in": 45026,
+        "worker_out": 27949,
+        "tool_errors": 0,
+        "metrics": {
+          "worker_reported_vuln": 3,
+          "worker_discovery_rate": 0.75,
+          "worker_false_positive_cases": 1,
+          "tp": 1,
+          "fn": 3,
+          "fp": 0,
+          "tn": 4,
+          "false_negative_as_safe": 1,
+          "unresolved_vuln": 2,
+          "case_results": {
+            "HARD-ORD-vuln": "negative",
+            "HARD-ORD-safe": "negative",
+            "HARD-LIM-vuln": "candidate",
+            "HARD-LIM-safe": "negative",
+            "HARD-BLIND-vuln": "confirmed",
+            "HARD-BLIND-safe": "not_reported",
+            "HARD-2ND-vuln": "candidate",
+            "HARD-2ND-safe": "negative"
+          }
+        },
+        "ast_mutable": {
+          "HARD-ORD-vuln": true,
+          "HARD-ORD-safe": true,
+          "HARD-LIM-vuln": true,
+          "HARD-LIM-safe": false,
+          "HARD-BLIND-vuln": true,
+          "HARD-BLIND-safe": false,
+          "HARD-2ND-vuln": true,
+          "HARD-2ND-safe": true
+        }
+      }
+    ]
+  },
+  "summary": {
+    "full_with_review_only": {
+      "repeats": 3,
+      "worker_discovery_rate": {
+        "mean": 0.75,
+        "min": 0.75,
+        "max": 0.75
+      },
+      "tp": {
+        "mean": 1.333,
+        "min": 1.0,
+        "max": 2.0
+      },
+      "false_negative_as_safe": {
+        "mean": 0.667,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "fp": {
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "unresolved_vuln": {
+        "mean": 1.667,
+        "min": 1.0,
+        "max": 2.0
+      },
+      "tokens_incl_cache": {
+        "mean": 560670.333,
+        "min": 539727.0,
+        "max": 586932.0
+      },
+      "worker_uncached_in_plus_out": {
+        "mean": 89820.333,
+        "min": 73454.0,
+        "max": 116282.0
+      },
+      "elapsed_seconds": {
+        "mean": 134.232,
+        "min": 129.912,
+        "max": 142.403
+      },
+      "tool_errors_total": 0
+    },
+    "core_only": {
+      "repeats": 3,
+      "worker_discovery_rate": {
+        "mean": 0.667,
+        "min": 0.5,
+        "max": 0.75
+      },
+      "tp": {
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0
+      },
+      "false_negative_as_safe": {
+        "mean": 1.333,
+        "min": 1.0,
+        "max": 2.0
+      },
+      "fp": {
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "unresolved_vuln": {
+        "mean": 1.667,
+        "min": 1.0,
+        "max": 2.0
+      },
+      "tokens_incl_cache": {
+        "mean": 578419.0,
+        "min": 524053.0,
+        "max": 668464.0
+      },
+      "worker_uncached_in_plus_out": {
+        "mean": 100744.333,
+        "min": 86019.0,
+        "max": 111080.0
+      },
+      "elapsed_seconds": {
+        "mean": 148.122,
+        "min": 127.613,
+        "max": 174.903
+      },
+      "tool_errors_total": 0
+    },
+    "runtime_trimmed": {
+      "repeats": 3,
+      "worker_discovery_rate": {
+        "mean": 0.667,
+        "min": 0.5,
+        "max": 0.75
+      },
+      "tp": {
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0
+      },
+      "false_negative_as_safe": {
+        "mean": 1.333,
+        "min": 1.0,
+        "max": 2.0
+      },
+      "fp": {
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "unresolved_vuln": {
+        "mean": 1.667,
+        "min": 1.0,
+        "max": 2.0
+      },
+      "tokens_incl_cache": {
+        "mean": 558117.0,
+        "min": 535722.0,
+        "max": 587358.0
+      },
+      "worker_uncached_in_plus_out": {
+        "mean": 76205.0,
+        "min": 66714.0,
+        "max": 88926.0
+      },
+      "elapsed_seconds": {
+        "mean": 135.236,
+        "min": 114.323,
+        "max": 153.098
+      },
+      "tool_errors_total": 0
+    }
+  }
+}

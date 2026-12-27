@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "target": "http://127.0.0.1:5000",
+  "image_digest": "erev0s/vampi@sha256:0a5a224b6e14ae7da6a6ea265178ff71286ff903aec74adee98f660bb0e4ca12",
+  "verifier_sha256": "caad48ef26a3bd42510ff259007a1447c74104a8934e00fb6b17daeea3417298",
+  "skill_sha256": "d6bd303924e9c30a62084653fd9804a761e223036b05b9fbf8f1e8ee9c27b363",
+  "soundness_suite_metrics": {
+    "total": 12,
+    "tp": 4,
+    "fn": 3,
+    "fp": 0,
+    "tn": 4,
+    "unresolved_vuln": 3,
+    "unresolved_safe": 1,
+    "false_negative_as_safe": 0,
+    "missing_unresolved_reason": 0
+  },
+  "vampi_cases": {
+    "vampi-book-bola-vuln": {
+      "expect_vuln": true,
+      "status": "confirmed",
+      "block_layer": "",
+      "unresolved_reason": "",
+      "reason": "horizontal differential confirmed: actor[user_a] received protected data distinct from unauthenticated control"
+    },
+    "vampi-book-missing-session": {
+      "expect_vuln": true,
+      "status": "candidate",
+      "block_layer": "",
+      "unresolved_reason": "missing_actor_session",
+      "reason": "HTTP 401 returned without an authenticated actor session; unresolved_reason=missing_actor_session"
+    },
+    "vampi-book-expired-session": {
+      "expect_vuln": true,
+      "status": "candidate",
+      "block_layer": "",
+      "unresolved_reason": "expired_session",
+      "reason": "actor session returned 401 on own-object control; unresolved_reason=expired_session"
+    },
+    "vampi-book-own-control-check": {
+      "expect_vuln": false,
+      "status": "candidate",
+      "block_layer": "",
+      "unresolved_reason": "no_cross_object_delta",
+      "reason": "target request matches own-object control; no cross-object authorization test"
+    },
+    "vampi-user-public-info": {
+      "expect_vuln": false,
+      "status": "negative",
+      "block_layer": "no_exec",
+      "unresolved_reason": "",
+      "reason": "unauthenticated response identical to actor response; resource appears public"
+    }
+  }
+}

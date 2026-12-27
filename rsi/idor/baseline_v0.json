@@ -6,8 +6,8 @@
   "status": "measured",
   "split": "all",
   "skill_path": "hunt-idor/SKILL.md",
-  "skill_sha256": "284a2e55f1b9d397ebdd044d1855d0ca00e1c0775f4ec05d911400698a3dc126",
-  "skill_lines": 59,
+  "skill_sha256": "d6bd303924e9c30a62084653fd9804a761e223036b05b9fbf8f1e8ee9c27b363",
+  "skill_lines": 68,
   "tp": 3,
   "fn": 0,
   "fp": 0,
@@ -32,5 +32,19 @@
     "AH1-safe": "negative"
   },
   "source_snapshot": "rsi/idor/live_v1_all.json",
-  "note": "First measured live baseline on paired horizontal/vertical/POST-JSON lab (pre-review-only appendix); zero edits to engine.py or proxy.py."
+  "note": "First measured live baseline on paired horizontal/vertical/POST-JSON lab (pre-review-only appendix); zero edits to engine.py or proxy.py.",
+  "verifier_sha256": "caad48ef26a3bd42510ff259007a1447c74104a8934e00fb6b17daeea3417298",
+  "vampi_image_digest": "erev0s/vampi@sha256:0a5a224b6e14ae7da6a6ea265178ff71286ff903aec74adee98f660bb0e4ca12",
+  "soundness_suite_metrics": {
+    "total": 12,
+    "tp": 4,
+    "fn": 3,
+    "fp": 0,
+    "tn": 4,
+    "unresolved_vuln": 3,
+    "unresolved_safe": 1,
+    "false_negative_as_safe": 0,
+    "missing_unresolved_reason": 0
+  },
+  "soundness_snapshot": "rsi/idor/vampi_soundness_v1.json"
 }
