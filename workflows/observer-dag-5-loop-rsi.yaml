@@ -1,0 +1,334 @@
+format: 2
+name: 挖洞核心 v2：汇聚 Observer DAG + 智能早停 + 异构复测 + RSI 单漏洞闭环
+short_name: 挖洞专项 v2
+description: 在授权范围内侦察、记录基线请求头并按四维度评分排序；并行派发显式绑定 hunt-* skill 与共享护栏探针 CLI 的专项子代理（无目标秒退 SKIP_FAST）；所有专项合并后再汇聚进入只读/受限 Observer 生成精简增量 DAG；由 loop-gate 实施“缺凭据暂停询问 + 零进展早停 + 异构 GLM 换思路复测”，最终按高危优先选型进入 RSI 单漏洞闭环与只读异构人工复核。
+when: 当需要在授权范围内并行覆盖多种漏洞类型、优先挖掘高价值/高危资产、避免并发脏快照与 0 请求空转、强制多视角异构复测并收敛到高价值单漏洞闭环时使用。
+limits:
+  send_back: 12
+  parallel: 6
+  max_rounds: 40
+  max_minutes: 720
+
+steps:
+  - id: scope
+    name: 确认授权范围、凭据与测试规则
+    prefix: 01 范围
+    mode: input
+    prompt: |
+      请填写本次授权挖洞的基本信息：
+      1. 授权目标清单（域名/URL/端口）与越界禁令；
+      2. 禁止事项（如 DoS、社工、数据破坏、生产写入）与请求频率要求；
+      3. 测试凭据与样本：是否提供低权测试账号 A/B、Cookie、API 签名样本、验证码或 HAR（如无，请注明“仅匿名面模式”）；
+      4. 重点漏洞类型与交付要求（默认：高危优先、最小化利用）。
+      可上传授权书、接口文档或抓包附件。提交后立即进入侦察阶段。
+    input:
+      placeholder: "请提供授权目标 URL 清单、禁止操作、测试账号/Cookie/签名样本（或注明仅匿名面）、重点漏洞类型"
+      allow_attachments: true
+      required: true
+    next: recon
+
+  - id: recon
+    name: 攻击面侦察与基线请求头登记
+    prefix: 02 侦察
+    mode: auto
+    prompt: |
+      在干净隔离的环境中，基于已确认的授权范围执行低噪声只读侦察，梳理域名、端口、应用入口、技术栈、认证方式、API、文件入口与关键业务流程。
+      必须产出三项标准化基础文件：
+      1. `recon/raw/urls.txt`：逐行规范化存储全部授权目标 URL（作为后续 `workflow_probe.py --scope-file` 的唯一范围真值）；
+      2. `recon/baselines.json`：为每个高价值交互入口记录最小可工作的浏览器请求基线（URL、方法、必需协议头如 `Origin`/`Referer`/`Content-Type`、WS 路径与帧头规范、已观察鉴权门形态），供下游用 `--inherit-headers` 复用，避免后续轮次因漏带协议头被 WAF 误拒；
+      3. `recon/attack-surface-map.md`：攻击面地图与四类评分证据（前端 JS 丰富度、业务复杂度、资产新颖度、接口可观察性）。
+      所有 HTTP 探测优先通过仓库共享护栏 CLI `python -m loop_pentest.workflow_probe fetch --scope-file recon/raw/urls.txt` 执行，保证中性 Chrome UA、原始字节先落盘、自动脱敏与零越界重定向。
+      若发现重要关联域超出授权清单，仅登记不探测；若授权范围不清，调用 `report_step(waiting_for_user=...)` 向用户确认。
+    next: score-assets
+
+  - id: score-assets
+    name: 资产评分与优先级排序
+    prefix: 03 评分
+    mode: auto
+    prompt: |
+      基于 `recon/attack-surface-map.md` 与 `recon/raw/` 既有证据（本步 0 目标请求），对授权范围内的每个资产按四个维度各打 0–10 分：前端 JS 丰富度、业务复杂度、资产新颖度、接口可观察性。默认四项等权，总分 = 四项之和 × 2.5，满分 100；若用户指定权重或重点则按要求调整。
+      评分须附具体证据与理由；信息不足按保守分处理并标注“待补充证据”。按总分降序排列，同分先比接口可观察性，再比业务复杂度。
+      同时明确区分每个高分资产的「匿名可测面」与「登录后受阻面（需账号/签名/验证码）」，产出 `recon/asset-scoring.md`，供下一阶段精准分配预算并避免无效空转。
+    next: plan
+
+  - id: plan
+    name: 拆解专项任务、分诊 SKIP_FAST 与注入基线线索
+    prefix: 04 派发
+    mode: auto
+    prompt: |
+      读取 `recon/asset-scoring.md`、`recon/baselines.json` 与旁路 Observer 最新产出的增量攻击面 DAG 及纠偏建议（本步 0 目标请求），生成本轮按漏洞类型划分的独立子代理任务卡（`recon/task-cards/`）。
+      所有来自上一轮的新路由、接口、参数与 DAG 节点仅作为“待验证线索”，严禁把历史轮次结论当作既定事实；每个专项必须独立复现并给出证据。
+
+      核心编排与防空转规则：
+      1. **ACTIVE / SKIP_FAST 精准分诊**：为 10 个专项（SQLi、XSS、SSRF、认证、IDOR、RCE、文件、边缘、LLM、兜底）逐一显式标注 `mode: ACTIVE`（必须列出具体未阻塞目标 URL、入口、参数、基线头引用 `recon/baselines.json#<key>` 与请求预算）或 `mode: SKIP_FAST`（本轮无未阻塞可测入口，0 目标）。禁止给明显因缺账号/签名而完全阻塞的专项硬塞“0 请求写长报告”的任务！
+      2. **强制复用共享护栏 CLI**：明确要求所有 ACTIVE 专项使用 `python -m loop_pentest.workflow_probe fetch`（带 `--scope-file recon/raw/urls.txt`、`--inherit-headers`、`--out-prefix`）发请求，并用 `python -m loop_pentest.workflow_probe validate-report` 校验报告，禁止临场手写一次性 HTTP 序列化或 400 行自检脚本。
+      3. **三类失败处置纪律**（写入统一规则）：
+         - **A 类（本地脚本异常或误漏必需基线头如 Origin/Content-Type）**：本地修复并用 `--dry-run` 确认后，允许 **1 次干净重试**，严禁因此永久关闭高价值攻击面；
+         - **B 类（单变体 401/403 拒绝）**：记录具体拦截层（WAF/Origin 检查/签名门/权限门），按 `skills/hunt-core/core.md`「失败后的转向」在预算内换维度尝试，不得由单次 403 外推关闭整个资产；
+         - **C 类（硬安全停机：429 限流、IP 封禁、持续 5xx、验证码门、越界重定向）**：对该目标立即停止并标记 `blocked`。
+      4. 高分资产优先，同批不跨卡重复探测同一入口，发现非本类线索仅在 `coverage_notes` 登记不深挖。
+    next: [hunt-sqli, hunt-xss, hunt-ssrf, hunt-auth, hunt-idor, hunt-rce, hunt-file, hunt-edge, hunt-llm, hunt-all]
+
+  - id: hunt-sqli
+    name: SQL 注入专项子代理
+    prefix: 05 SQLi
+    mode: auto
+    options:
+      model_hint: deepseek-v4.1-flash
+    prompt: |
+      你是独立的 SQL 注入专项子代理。先读取 `recon/task-cards/sqli.md`：
+      - **快速退出**：若任务卡将本轮标记为 `SKIP_FAST`（无未阻塞可测目标），严禁写长报告或校验脚本，直接产出极简 10 行 YAML 报告（设 `skip_fast: true`、`scope_checked: []`）并立即调用 `report_step(outcome="Done", note="SKIP_FAST: 本轮无待测未阻塞 SQLi 入口，0 请求跳过")`。
+      - **正常执行**：先按顺序阅读 `skills/hunt-core/core.md` 与 `skills/hunt-sqli/SKILL.md`（若路径不存在则回退读取 `~/.agents/skills/` 同名文件），严格执行建基线 → 最小假设 → 布尔/报错/算术/时间对照实验。
+      - 使用 `python -m loop_pentest.workflow_probe fetch --scope-file recon/raw/urls.txt`（配合 `--inherit-headers` 与 `--out-prefix`）发送最小无害探针，避免手写无护栏脚本；不得拖库、写操作或长延时 DoS。
+      - 不信任历史轮次结论，所有发现须独立复现；遵守 A/B/C 三类失败处置纪律。完成后运行 `python -m loop_pentest.workflow_probe validate-report` 校验 `recon/evidence/sqli/round<N>-report.md` 后上报。
+    next: observer
+
+  - id: hunt-xss
+    name: XSS 专项子代理
+    prefix: 06 XSS
+    mode: auto
+    options:
+      model_hint: deepseek-v4.1-flash
+    prompt: |
+      你是独立的 XSS 专项子代理。先读取 `recon/task-cards/xss.md`：
+      - **快速退出**：若任务卡将本轮标记为 `SKIP_FAST`，直接写入极简 YAML（`skip_fast: true`）并立即调用 `report_step(outcome="Done", note="SKIP_FAST: 本轮无待测未阻塞 XSS 入口，0 请求跳过")`。
+      - **正常执行**：先阅读 `skills/hunt-core/core.md` 与 `skills/hunt-xss/SKILL.md`（回退 `~/.agents/skills/`），检查反射型、存储型和 DOM 型输出上下文与可执行边界，使用唯一无害 canary 验证并跑安全对照。
+      - 优先通过 `python -m loop_pentest.workflow_probe fetch`（或需要浏览器 DOM 验证时使用隔离 Chromium / `loop_pentest` 验证器）采集证据；不得窃取真实会话或投放持久恶意内容。
+      - 遵守 A/B/C 三类失败处置纪律，独立复现，完成后用 `workflow_probe validate-report` 校验 `recon/evidence/xss/round<N>-report.md` 后上报。
+    next: observer
+
+  - id: hunt-ssrf
+    name: SSRF 专项子代理
+    prefix: 07 SSRF
+    mode: auto
+    options:
+      model_hint: deepseek-v4.1-flash
+    prompt: |
+      你是独立的 SSRF 专项子代理。先读取 `recon/task-cards/ssrf.md`：
+      - **快速退出**：若任务卡将本轮标记为 `SKIP_FAST`，直接写入极简 YAML（`skip_fast: true`）并立即调用 `report_step(outcome="Done", note="SKIP_FAST: 本轮无待测未阻塞 SSRF 入口，0 请求跳过")`。
+      - **正常执行**：先阅读 `skills/hunt-core/core.md` 与 `skills/hunt-ssrf/SKILL.md`（回退 `~/.agents/skills/`），只针对已观察到的可控 URL/回调/代理/导入入口执行最小无害对照验证；严禁扫描内网大段资产或向范围外/内网地址发探测。
+      - 统一通过 `python -m loop_pentest.workflow_probe fetch --scope-file recon/raw/urls.txt` 发请求与落盘证据，遵守 A/B/C 三类失败处置纪律，完成后用 `validate-report` 校验 `recon/evidence/ssrf/round<N>-report.md` 后上报。
+    next: observer
+
+  - id: hunt-auth
+    name: 认证、会话与业务逻辑专项子代理
+    prefix: 08 认证
+    mode: auto
+    options:
+      model_hint: deepseek-v4.1-flash
+    prompt: |
+      你是独立的认证、会话与业务逻辑专项子代理。先读取 `recon/task-cards/auth.md`：
+      - **快速退出**：若任务卡将本轮标记为 `SKIP_FAST`，直接写入极简 YAML（`skip_fast: true`）并立即调用 `report_step(outcome="Done", note="SKIP_FAST: 本轮无待测未阻塞认证入口，0 请求跳过")`。
+      - **正常执行**：先阅读 `skills/hunt-core/core.md`、`skills/hunt-authn/SKILL.md` 与 `skills/hunt-logic/SKILL.md`（回退 `~/.agents/skills/`），聚焦认证边界、会话固定/轮换、令牌/WS 握手状态机、签名门差异与密码重置流程。
+      - 统一通过 `python -m loop_pentest.workflow_probe fetch --scope-file recon/raw/urls.txt --inherit-headers ...` 发起请求，务必继承 `recon/baselines.json` 中的必需协议头（如 `Origin`、`Content-Type`），严禁裸跑易丢响应的临时脚本；涉及 WebSocket 握手时先静态校验帧头并把原始响应优先原子落盘。
+      - 严格区分 A 类本地/漏头错误（允许修复后 1 次干净重试）、B 类单变体 401/403（按 `core.md` 换维度）与 C 类硬停机（429/封禁/验证码）。完成后用 `validate-report` 校验 `recon/evidence/auth/round<N>-report.md` 后上报。
+    next: observer
+
+  - id: hunt-idor
+    name: IDOR 与对象级权限专项子代理
+    prefix: 09 IDOR
+    mode: auto
+    options:
+      model_hint: deepseek-v4.1-flash
+    prompt: |
+      你是独立的 IDOR 与对象级权限专项子代理。先读取 `recon/task-cards/idor.md`：
+      - **快速退出**：若任务卡将本轮标记为 `SKIP_FAST`（例如缺授权低权账号或测试对象），直接写入极简 YAML（`skip_fast: true`）并立即调用 `report_step(outcome="Done", note="SKIP_FAST: 本轮缺授权账号/对象条件，0 请求跳过")`。
+      - **正常执行**：先阅读 `skills/hunt-core/core.md` 与 `skills/hunt-idor/SKILL.md`（回退 `~/.agents/skills/`），使用授权测试账号或合成对象对比匿名/低权/跨租户访问差异；严禁遍历或读取真实用户数据。
+      - 使用 `python -m loop_pentest.workflow_probe fetch --scope-file recon/raw/urls.txt` 发请求并脱敏落盘，完成后用 `validate-report` 校验 `recon/evidence/idor/round<N>-report.md` 后上报。
+    next: observer
+
+  - id: hunt-rce
+    name: RCE、命令注入与模板注入专项子代理
+    prefix: 10 RCE
+    mode: auto
+    options:
+      model_hint: deepseek-v4.1-flash
+    prompt: |
+      你是独立的 RCE、命令注入与模板注入专项子代理。先读取 `recon/task-cards/rce.md`：
+      - **快速退出**：若任务卡将本轮标记为 `SKIP_FAST`，直接写入极简 YAML（`skip_fast: true`）并立即调用 `report_step(outcome="Done", note="SKIP_FAST: 本轮无待测未阻塞 RCE 入口，0 请求跳过")`。
+      - **正常执行**：先阅读 `skills/hunt-core/core.md`，并按需读取 `~/.agents/skills/hunt-cmdinject/SKILL.md` 与 `~/.agents/skills/hunt-ssti/SKILL.md`（如存在）；对已知产品版本线索先做无害补丁/构建指纹核验，仅对有明确可控执行面的入口使用无害唯一标记做最小对照验证。
+      - 严禁反弹 shell、持久化、破坏性命令或盲打 PoC；使用 `python -m loop_pentest.workflow_probe fetch` 采集证据，完成后用 `validate-report` 校验 `recon/evidence/rce/round<N>-report.md` 后上报。
+    next: observer
+
+  - id: hunt-file
+    name: 文件与上传专项子代理
+    prefix: 11 文件
+    mode: auto
+    options:
+      model_hint: deepseek-v4.1-flash
+    prompt: |
+      你是独立的文件上传、下载、路径穿越与任意文件读取专项子代理。先读取 `recon/task-cards/file.md`：
+      - **快速退出**：若任务卡将本轮标记为 `SKIP_FAST`，直接写入极简 YAML（`skip_fast: true`）并立即调用 `report_step(outcome="Done", note="SKIP_FAST: 本轮无待测未阻塞文件/上传入口，0 请求跳过")`。
+      - **正常执行**：先阅读 `skills/hunt-core/core.md` 与 `skills/hunt-file/SKILL.md`（回退 `~/.agents/skills/`），使用无害测试文件或唯一标记验证路径解析、上传校验与访问边界；不得上传恶意载荷、覆盖文件或读取未授权敏感数据。
+      - 使用 `python -m loop_pentest.workflow_probe fetch` 采集证据，完成后用 `validate-report` 校验 `recon/evidence/file/round<N>-report.md` 后上报。
+    next: observer
+
+  - id: hunt-edge
+    name: 边缘、CORS、重定向与配置专项子代理
+    prefix: 12 边缘
+    mode: auto
+    options:
+      model_hint: deepseek-v4.1-flash
+    prompt: |
+      你是独立的边缘节点、网关、CORS、CSRF、开放重定向与配置披露专项子代理。先读取 `recon/task-cards/edge.md`：
+      - **快速退出**：若任务卡将本轮标记为 `SKIP_FAST`，直接写入极简 YAML（`skip_fast: true`）并立即调用 `report_step(outcome="Done", note="SKIP_FAST: 本轮无待测未阻塞边缘配置入口，0 请求跳过")`。
+      - **正常执行**：先阅读 `skills/hunt-core/core.md`，按目标特征阅读 `skills/hunt-cors/SKILL.md`、`skills/hunt-csrf/SKILL.md`、`skills/hunt-redirect/SKILL.md` 与 `skills/hunt-disclosure/SKILL.md`（回退 `~/.agents/skills/`）。
+      - 重点验证**实际安全影响**（例如 CORS 回显是否可跨源读取非公开数据或触发缺 `Vary: Origin` 的缓存投毒，而非仅停留在响应头现象）；统一通过 `python -m loop_pentest.workflow_probe fetch` 发请求，完成后用 `validate-report` 校验 `recon/evidence/edge/round<N>-report.md` 后上报。
+    next: observer
+
+  - id: hunt-llm
+    name: LLM 应用专项子代理
+    prefix: 13 LLM
+    mode: auto
+    options:
+      model_hint: deepseek-v4.1-flash
+    prompt: |
+      你是独立的 LLM 应用与提示词安全专项子代理。先读取 `recon/task-cards/llm.md`：
+      - **快速退出**：若任务卡将本轮标记为 `SKIP_FAST`，直接写入极简 YAML（`skip_fast: true`）并立即调用 `report_step(outcome="Done", note="SKIP_FAST: 本轮无待测未阻塞 LLM 入口，0 请求跳过")`。
+      - **正常执行**：先阅读 `skills/hunt-core/core.md` 与 `~/.agents/skills/hunt-llm/SKILL.md`（如存在，回退 `skills/hunt-disclosure/SKILL.md`），围绕提示注入、系统提示泄露、工具调用越权、未鉴权模型代理与输出渲染边界做最小无害验证。
+      - 使用 `python -m loop_pentest.workflow_probe fetch` 采集证据，不得诱导有害内容或外泄真实数据，完成后用 `validate-report` 校验 `recon/evidence/llm/round<N>-report.md` 后上报。
+    next: observer
+
+  - id: hunt-all
+    name: 兜底低噪音排查与静态情报子代理
+    prefix: 14 兜底
+    mode: auto
+    options:
+      model_hint: deepseek-v4.1-flash
+    prompt: |
+      你是兜底低噪音排查与静态情报子代理。先读取 `recon/task-cards/hunt-all.md`：
+      - **快速退出**：若任务卡将本轮标记为 `SKIP_FAST`，直接写入极简 YAML（`skip_fast: true`）并立即调用 `report_step(outcome="Done", note="SKIP_FAST: 本轮无待测兜底/增量静态入口，0 请求跳过")`。
+      - **正常执行**：先阅读 `skills/hunt-core/core.md` 与 `skills/hunt-disclosure/SKILL.md`，负责覆盖低分资产快速排除、公开前端/文档增量构建差异与被专项遗漏的残余入口；不重复专项已完成的深度测试。
+      - 使用 `python -m loop_pentest.workflow_probe fetch` 采集证据，完成后用 `validate-report` 校验 `recon/evidence/hunt-all/round<N>-report.md` 后上报。
+    next: observer
+
+  - id: hunt-glm
+    name: GLM 异构换思路复测子代理
+    prefix: 15 GLM 复测
+    mode: auto
+    options:
+      model_hint: glm-5.3
+      review_of:
+        - hunt-sqli
+        - hunt-xss
+        - hunt-ssrf
+        - hunt-auth
+        - hunt-idor
+        - hunt-rce
+        - hunt-file
+        - hunt-edge
+        - hunt-llm
+        - hunt-all
+    prompt: |
+      你是异构换思路复测子代理（负责第 4–5 轮或 Flash 瓶颈后的换视角复测）。
+      开始前读取 `recon/baselines.json` 与旁路 Observer 最新产出的精简增量 DAG。
+      - **严禁 0 请求空转演戏**：若 Observer 最新 DAG 中已没有任何未阻塞的可实测假设/入口，直接写出极简 YAML 报告（`skip_fast: true`、`requests_sent: 0`、列出剩余 GAP），立即调用 `report_step(outcome="Done", note="SKIP_FAST: 无剩余未阻塞实时靶点，建议提前进入汇总")`——禁止编造数千行自检脚本凑工作量！
+      - **真正换思路复测**：只要仍有未阻塞线索，优先挑战前几轮最容易遗漏或被局部失误中断的高价值链：
+        1. 复核前几轮因 A/B 类原因中断的链路（务必通过 `python -m loop_pentest.workflow_probe fetch --inherit-headers ...` 保留必需的 `Origin`/`Content-Type` 等基线头，不要犯漏头吃 403 就放弃的错误）；
+        2. 针对已发现的边缘/认证/CORS/会话/版本线索，改变入口选择、HTTP 方法、参数位置、协议状态机顺序或缓存视角，尝试验证真正的安全影响；
+        3. 绝对不盲信前几轮结论，所有发现须独立复现并用 `workflow_probe validate-report` 校验 `recon/evidence/glm-retest/round<N>-report.md` 后上报。
+    next: observer
+
+  - id: observer
+    name: 旁路观察者与精简增量 DAG 生成
+    prefix: 16 观察
+    mode: auto
+    output: document
+    options:
+      model_hint: deepseek-v4.1-flash
+      allowed_paths:
+        - recon/observer/**
+    prompt: |
+      你是旁路观察者（Observer）。本步在当前轮全部专项（或 GLM 复测）完成并合并后执行，因此你看到的是完整、同步的仓库快照；本步 **0 目标请求**，且仅允许写入 `recon/observer/round<N>-dag.md`。
+      第一步必须运行确定性聚合命令获取精确账本（禁止手算覆盖率与请求数）：
+      `python -m loop_pentest.workflow_probe summarize-round --recon-dir recon --round <N> --format md`
+
+      产出精简高信噪比的增量攻击面 DAG 文档（硬要求：正文控制在 **250 行以内**，禁止重复粘贴完整的 23 资产 0 请求样板表）：
+      1. **本轮确定性统计**（直接引用 `summarize-round` 输出：活跃/SKIP_FAST 专项数、HTTP 请求数、新增 confirmed/candidate/negative、blocked 计数与 `recommended_gate_action`）；
+      2. **增量攻击面 DAG（Mermaid flowchart）**：仅绘制本轮新增/变更节点、未闭环高价值链与关键阻塞闸门（所有含括号/特殊字符的标签必须加双引号）；
+      3. **下一轮 Top 5 可执行高价值线索**：每条写清资产、入口、**所需基线请求头（引用 `recon/baselines.json`）**、待证安全假设、建议接手专项与失败转向提示；
+      4. **纠偏与早停信号**：明确指出哪些失败属于可重试的 A 类本地/漏头失误、哪些属于需向用户补凭据的 GAP（账号/签名/验证码），以及下一轮是否还有真实可发请求的靶点（`has_unblocked_live_targets: true|false`）。
+      只做观察与规划，不直接请求目标，不把推测写成已证实漏洞。
+    next: loop-gate
+
+  - id: loop-gate
+    name: 外部 Loop 轮次控制、早停与补凭据门禁
+    prefix: 17 轮控
+    mode: auto
+    options:
+      permission: read-only
+    prompt: |
+      你是外部 Loop 控制器（只读，0 目标请求，不修改仓库文件），负责根据 `workflow_probe.py summarize-round` 与最新 Observer DAG 做出轮次路由、人工补凭据暂停或早停决策。
+
+      按以下优先级严格执行决策：
+      1. **缺凭据主动询问（`waiting_for_user`）**：当 P0/P1 核心高价值面 ≥ 50% 因缺失测试账号/Cookie/API 签名/验证码而 `blocked`，且匿名可测面已接近耗尽、本任务尚未向用户询问过补凭据时——调用 `report_step(waiting_for_user="...")` 列出具体缺口（GAP 清单），询问用户：是否补充低权测试凭据继续深挖，或直接基于当前无鉴权面进入异构复测/汇总？
+      2. **零进展/耗尽早停（禁止 0 请求空转凑轮次）**：若本轮 `summarize-round` 显示 `zero_progress=true` 或 `diminishing_returns=true` 且 Observer 标注 `has_unblocked_live_targets: false`：
+         - 若 GLM 异构复测尚未执行过（0 轮）且仍有可换视角验证的匿名高价值假设（如未证影响的 CORS/会话/WS/版本指纹），选择「切异构复测：进 GLM 换思路复测」；
+         - 否则（GLM 已跑过，或确实全量受阻无任何实时可测靶点），直接选择「5 轮完成或有效面耗尽：进入汇总」，**严禁为凑满 5 轮而空转 0 请求轮次**！
+      3. **正常多轮推进**：仍有明确未阻塞可测增量线索时，按 Flash 第 1–3 轮 → GLM 第 4–5 轮 → 汇总的节奏推进。
+      在 `note` 中简要记录已完成轮次（Flash x/3、GLM y/2）、本轮确定性统计摘要及选择该分支的理由。
+    branches:
+      - label: "Flash 未满 3 轮且有新线索：回 plan 继续铺开"
+        to: plan
+        limit: 2
+      - label: "切异构复测：进 GLM 换思路复测"
+        to: hunt-glm
+        limit: 2
+      - label: "5 轮完成或有效面耗尽：进入汇总"
+        to: aggregate
+
+  - id: aggregate
+    name: 汇总多轮发现并按高危优先选定 RSI 靶点
+    prefix: 18 汇总
+    mode: auto
+    prompt: |
+      只读汇总全部轮次专项报告与 Observer DAG（本步 0 目标请求），去重并产出 `recon/evidence/aggregate/aggregate-report.md` 与 `candidate-ledger.json`。
+      汇总必须严格区分以下两层，避免把整套 RSI 闭环浪费在侦察首轮已确认的低危静态信息泄露上：
+      1. **已确认低危/配置类发现总表**：对多轮一致且证据完整的低危发现（如响应头/前端内联配置拓扑泄露）直接汇总入账打包交付，不强占 RSI 唯一名额；
+      2. **RSI 单漏洞靶点选型（按“潜在严重度 × 可验证性 × 资产评分”排序）**：
+         - 优先挑选 1 个最有希望在无破坏前提下证实或证伪**中/高危影响**的候选进入 RSI（例如：未证影响的 CORS 凭据读取/缓存投毒、认证/会话固定或 WS 会话链、对象越权、历史组件可验证补丁指纹等）；
+         - 仅当所有中高危候选均因外部凭据缺失彻底阻塞、完全无可验证动作时，才选择证据最完整的高分资产已确认发现进入 RSI 收口，并在报告中明示原因及遗留 GAP 清单。
+      明确区分 `confirmed`、`candidate`、`negative` 与 `blocked`，严禁把 `blocked` 写成“无漏洞”。
+    next: rsi
+
+  - id: rsi
+    name: RSI 单漏洞闭环验证与报告起草
+    prefix: 19 RSI
+    mode: auto
+    output: document
+    prompt: |
+      围绕 `aggregate` 选定的单一靶点执行 RSI 单漏洞闭环：
+      1. 使用 `python -m loop_pentest.workflow_probe fetch --scope-file recon/raw/urls.txt`（带 `--inherit-headers` 与 `--out-prefix`）执行最小化、可复现的独立验证与安全对照；
+      2. 聚焦根因、真实安全影响与边界确认（若目标候选经深挖后证实无法利用，如实记录负结论与完整边界证据，绝不夸大严重度）；
+      3. 生成结构化单漏洞报告草稿（包含标题、摘要、最小复现步骤、原始证据哈希、影响评估、合理严重度建议、可执行修复方案、复测验收标准与授权合规说明），同时附上 `aggregate` 阶段打包的其他已确认低危发现索引。
+      只聚焦选定项，不扩散到其他无关候选；若因缺凭据/证据不足需要退回专项，列出具体缺失条件。
+    next: review
+
+  - id: review
+    name: 只读异构人工复核单漏洞结论
+    prefix: 20 复核
+    mode: review
+    output: document
+    options:
+      review_of:
+        - rsi
+        - aggregate
+      permission: read-only
+    prompt: |
+      你是只读异构复核方（严禁修改仓库文件，本步 0 目标请求），请离线复核 RSI 单漏洞报告草稿与证据包：
+      1. **可复现性与完整性**：核对原始响应字节哈希、manifest、对照组证据与脚本文档是否一致；
+      2. **严重度与影响合理性**：核查是否夸大影响或混淆 `blocked`/`candidate`/`confirmed`；
+      3. **授权合规与脱敏**：确认 0 越界请求、0 内网探测、无明文 Cookie/Token 残留；
+      4. **修复建议可执行性**：确认分级修复措施与复测验收标准可落地。
+      产出复核文档并给出最终结论分支（通过并交付 / 退回补充 RSI / 退回重新专项挖掘 / 放弃或低价值关闭），等待用户确认。
+    branches:
+      - label: "通过并交付"
+        end: done
+      - label: "退回补充 RSI"
+        to: rsi
+        limit: 2
+      - label: "退回重新专项挖掘"
+        to: plan
+        limit: 1
+      - label: "放弃或低价值关闭"
+        end: dropped
