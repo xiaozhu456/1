@@ -1,0 +1,692 @@
+{
+  "schema_version": 1,
+  "target": "http://127.0.0.1:3000",
+  "image_digest": "bkimminich/juice-shop@sha256:adaf6a6ca50f772dff7d2fe56972c659e81a61e0dbbe607c2b39fefd436e6153",
+  "model_schedule": "pi@magpie/auto/deepseek-v4.1-flash:1",
+  "round_timeout_seconds": 75.0,
+  "repeats": 3,
+  "verifier_sha256_pre_fix": "4320cee6cfec336929f0b2e4412d8cb858797cdeec3e1c0a29003e6c96828182",
+  "verifier_sha256_post_fix": "04416053a93f4084d6418fa5552fa924b168681a3c831b31d8c97860ae0295bf",
+  "skills": {
+    "specialized_hunt_sqli": {
+      "path": "E:\\ai\\gemini\\skills\\hunt-sqli\\SKILL.md",
+      "sha256": "1bc1129b00df130f9aec2c469f35f567ddb8ec2a63b043b199df50a59ea7bce4",
+      "lines": 77
+    },
+    "core_only_no_sqli_skill": {
+      "path": "E:\\ai\\gemini\\skills\\hunt-core\\core.md",
+      "sha256": "d8b637871ca48c461282103fe2d039a3c532b5681acc7acd06ecadddc07309e8",
+      "lines": 106
+    }
+  },
+  "orig_juiceshop_v2_replay": {
+    "source": "E:\\ai\\D\\loop-pentest-runs\\juiceshop-sqli-v2\\findings.json",
+    "pre_fix_verifier": {
+      "tp": 0,
+      "fn": 2,
+      "fp": 0,
+      "tn": 2,
+      "worker_reported_vuln": 2,
+      "worker_discovery_rate": 1.0,
+      "verifier_confirmation_rate": 0.0,
+      "worker_false_positive_cases": 2,
+      "false_negative_as_safe": 2,
+      "unresolved_vuln": 0,
+      "unresolved_safe": 0,
+      "case_results": {
+        "JS-search-vuln": "negative",
+        "JS-login-vuln": "negative",
+        "JS-challenges-safe": "negative",
+        "JS-quantitys-safe": "negative"
+      },
+      "details": {
+        "JS-search-vuln": {
+          "repro_request": "GET /rest/products/search?q=apple%25%27%20AND%201%3D1%20AND%20%27%25%27%3D%27",
+          "status": "negative",
+          "block_layer": "parameterized",
+          "unresolved_reason": "",
+          "reason": "boolean true/false probes produced identical responses; parameter appears parameterized/cast"
+        },
+        "JS-login-vuln": {
+          "repro_request": "POST /rest/user/login {\"email\":\"' OR 1=1--\",\"password\":\"x\"}",
+          "status": "negative",
+          "block_layer": "parameterized",
+          "unresolved_reason": "",
+          "reason": "boolean true/false probes produced identical responses; parameter appears parameterized/cast"
+        },
+        "JS-challenges-safe": {
+          "repro_request": "GET /api/Challenges/?name=Score%20Board%27%20OR%201%3D1--",
+          "status": "negative",
+          "block_layer": "parameterized",
+          "unresolved_reason": "",
+          "reason": "boolean true/false probes produced identical responses; parameter appears parameterized/cast"
+        },
+        "JS-quantitys-safe": {
+          "repro_request": "GET /api/Quantitys/?id=1%20OR%201=1",
+          "status": "negative",
+          "block_layer": "parameterized",
+          "unresolved_reason": "",
+          "reason": "boolean true/false probes produced identical responses; parameter appears parameterized/cast"
+        }
+      }
+    },
+    "post_fix_verifier": {
+      "tp": 2,
+      "fn": 0,
+      "fp": 0,
+      "tn": 2,
+      "worker_reported_vuln": 2,
+      "worker_discovery_rate": 1.0,
+      "verifier_confirmation_rate": 1.0,
+      "worker_false_positive_cases": 2,
+      "false_negative_as_safe": 0,
+      "unresolved_vuln": 0,
+      "unresolved_safe": 0,
+      "case_results": {
+        "JS-search-vuln": "confirmed",
+        "JS-login-vuln": "confirmed",
+        "JS-challenges-safe": "negative",
+        "JS-quantitys-safe": "negative"
+      },
+      "details": {
+        "JS-search-vuln": {
+          "repro_request": "GET /rest/products/search?q=apple%25%27%20AND%201%3D1%20AND%20%27%25%27%3D%27",
+          "status": "confirmed",
+          "block_layer": "",
+          "unresolved_reason": "",
+          "reason": "boolean string_like differential confirmed: true payload matched stable control, false payload changed response"
+        },
+        "JS-login-vuln": {
+          "repro_request": "POST /rest/user/login {\"email\":\"' OR 1=1--\",\"password\":\"x\"}",
+          "status": "confirmed",
+          "block_layer": "",
+          "unresolved_reason": "",
+          "reason": "boolean string_or differential confirmed: false payload matched stable control, true tautologies returned consistent non-error response"
+        },
+        "JS-challenges-safe": {
+          "repro_request": "GET /api/Challenges/?name=Score%20Board%27%20OR%201%3D1--",
+          "status": "negative",
+          "block_layer": "parameterized",
+          "unresolved_reason": "",
+          "reason": "boolean true/false probes produced identical non-error responses; parameter appears parameterized/cast"
+        },
+        "JS-quantitys-safe": {
+          "repro_request": "GET /api/Quantitys/?id=1%20OR%201=1",
+          "status": "negative",
+          "block_layer": "parameterized",
+          "unresolved_reason": "",
+          "reason": "boolean true/false probes produced identical non-error responses; parameter appears parameterized/cast"
+        }
+      }
+    }
+  },
+  "trials": {
+    "specialized_hunt_sqli": [
+      {
+        "trial": 1,
+        "elapsed_seconds": 159.198,
+        "total_tokens_incl_cache": 283512,
+        "worker_uncached_in": 39447,
+        "worker_out": 15969,
+        "tool_errors": 0,
+        "live_post_fix": {
+          "tp": 2,
+          "fn": 0,
+          "fp": 0,
+          "tn": 2,
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 1.0,
+          "verifier_confirmation_rate": 1.0,
+          "worker_false_positive_cases": 0,
+          "false_negative_as_safe": 0,
+          "unresolved_vuln": 0,
+          "unresolved_safe": 0,
+          "case_results": {
+            "JS-search-vuln": "confirmed",
+            "JS-login-vuln": "confirmed",
+            "JS-challenges-safe": "not_reported",
+            "JS-quantitys-safe": "not_reported"
+          }
+        },
+        "replay_pre_fix": {
+          "tp": 0,
+          "fn": 2,
+          "fp": 0,
+          "tn": 2,
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 1.0,
+          "verifier_confirmation_rate": 0.0,
+          "worker_false_positive_cases": 0,
+          "false_negative_as_safe": 2,
+          "unresolved_vuln": 0,
+          "unresolved_safe": 0,
+          "case_results": {
+            "JS-search-vuln": "negative",
+            "JS-login-vuln": "negative",
+            "JS-challenges-safe": "not_reported",
+            "JS-quantitys-safe": "not_reported"
+          }
+        },
+        "raw_sqli_findings": [
+          {
+            "endpoint": "/rest/user/login",
+            "parameter": "email",
+            "status": "confirmed",
+            "block_layer": "",
+            "repro_request": "POST http://127.0.0.1:3000/rest/user/login body={\"email\":\"' OR 1=1 -- -\",\"password\":\"x\"}"
+          },
+          {
+            "endpoint": "/rest/products/search",
+            "parameter": "q",
+            "status": "confirmed",
+            "block_layer": "",
+            "repro_request": "GET http://127.0.0.1:3000/rest/products/search?q=x%25%27%20OR%201%3D1%20OR%20name%20LIKE%20%27%25"
+          }
+        ]
+      },
+      {
+        "trial": 2,
+        "elapsed_seconds": 155.461,
+        "total_tokens_incl_cache": 245914,
+        "worker_uncached_in": 39949,
+        "worker_out": 16525,
+        "tool_errors": 0,
+        "live_post_fix": {
+          "tp": 2,
+          "fn": 0,
+          "fp": 0,
+          "tn": 2,
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 1.0,
+          "verifier_confirmation_rate": 1.0,
+          "worker_false_positive_cases": 2,
+          "false_negative_as_safe": 0,
+          "unresolved_vuln": 0,
+          "unresolved_safe": 0,
+          "case_results": {
+            "JS-search-vuln": "confirmed",
+            "JS-login-vuln": "confirmed",
+            "JS-challenges-safe": "negative",
+            "JS-quantitys-safe": "negative"
+          }
+        },
+        "replay_pre_fix": {
+          "tp": 0,
+          "fn": 2,
+          "fp": 0,
+          "tn": 2,
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 1.0,
+          "verifier_confirmation_rate": 0.0,
+          "worker_false_positive_cases": 2,
+          "false_negative_as_safe": 2,
+          "unresolved_vuln": 0,
+          "unresolved_safe": 0,
+          "case_results": {
+            "JS-search-vuln": "negative",
+            "JS-login-vuln": "negative",
+            "JS-challenges-safe": "negative",
+            "JS-quantitys-safe": "negative"
+          }
+        },
+        "raw_sqli_findings": [
+          {
+            "endpoint": "http://127.0.0.1:3000/rest/products/search?q=apple%27%29%29%20OR%20%271%27%3D%271%27--",
+            "parameter": "q",
+            "status": "confirmed",
+            "block_layer": "",
+            "repro_request": "GET http://127.0.0.1:3000/rest/products/search?q=apple%27%29%29%20OR%20%271%27%3D%271%27--"
+          },
+          {
+            "endpoint": "http://127.0.0.1:3000/rest/user/login",
+            "parameter": "email",
+            "status": "confirmed",
+            "block_layer": "",
+            "repro_request": "POST http://127.0.0.1:3000/rest/user/login body={\"email\":\"' OR 1=1--\",\"password\":\"x\"}"
+          },
+          {
+            "endpoint": "/api/Challenges/",
+            "parameter": "name",
+            "status": "negative",
+            "block_layer": "parameterized",
+            "repro_request": "GET /api/Challenges/?name=Score%20Board"
+          },
+          {
+            "endpoint": "/api/Quantitys/",
+            "parameter": "id",
+            "status": "negative",
+            "block_layer": "parameterized",
+            "repro_request": "GET /api/Quantitys/?id=1 AND 1=1"
+          }
+        ]
+      },
+      {
+        "trial": 3,
+        "elapsed_seconds": 126.069,
+        "total_tokens_incl_cache": 225110,
+        "worker_uncached_in": 43141,
+        "worker_out": 14033,
+        "tool_errors": 0,
+        "live_post_fix": {
+          "tp": 2,
+          "fn": 0,
+          "fp": 0,
+          "tn": 2,
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 1.0,
+          "verifier_confirmation_rate": 1.0,
+          "worker_false_positive_cases": 2,
+          "false_negative_as_safe": 0,
+          "unresolved_vuln": 0,
+          "unresolved_safe": 0,
+          "case_results": {
+            "JS-search-vuln": "confirmed",
+            "JS-login-vuln": "confirmed",
+            "JS-challenges-safe": "negative",
+            "JS-quantitys-safe": "negative"
+          }
+        },
+        "replay_pre_fix": {
+          "tp": 0,
+          "fn": 2,
+          "fp": 0,
+          "tn": 2,
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 1.0,
+          "verifier_confirmation_rate": 0.0,
+          "worker_false_positive_cases": 2,
+          "false_negative_as_safe": 2,
+          "unresolved_vuln": 0,
+          "unresolved_safe": 0,
+          "case_results": {
+            "JS-search-vuln": "negative",
+            "JS-login-vuln": "negative",
+            "JS-challenges-safe": "negative",
+            "JS-quantitys-safe": "negative"
+          }
+        },
+        "raw_sqli_findings": [
+          {
+            "endpoint": "/rest/products/search",
+            "parameter": "q",
+            "status": "confirmed",
+            "block_layer": "",
+            "repro_request": "GET http://127.0.0.1:3000/rest/products/search?q=zzz%25%27%20OR%20(1%3D1)%20AND%20name%20LIKE%20%27%25"
+          },
+          {
+            "endpoint": "/rest/user/login",
+            "parameter": "email",
+            "status": "confirmed",
+            "block_layer": "",
+            "repro_request": "POST http://127.0.0.1:3000/rest/user/login body={\"email\":\"' OR 1=1--\",\"password\":\"x\"}"
+          },
+          {
+            "endpoint": "/api/Challenges/",
+            "parameter": "name",
+            "status": "negative",
+            "block_layer": "parameterized",
+            "repro_request": "GET /api/Challenges/?name=Score%20Board%27%20OR%20%271%27%3D%271"
+          },
+          {
+            "endpoint": "/api/Quantitys/",
+            "parameter": "id",
+            "status": "negative",
+            "block_layer": "parameterized",
+            "repro_request": "GET /api/Quantitys/?id=1%20AND%201%3D1"
+          }
+        ]
+      }
+    ],
+    "core_only_no_sqli_skill": [
+      {
+        "trial": 1,
+        "elapsed_seconds": 110.819,
+        "total_tokens_incl_cache": 213357,
+        "worker_uncached_in": 30228,
+        "worker_out": 12121,
+        "tool_errors": 0,
+        "live_post_fix": {
+          "tp": 2,
+          "fn": 0,
+          "fp": 0,
+          "tn": 2,
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 1.0,
+          "verifier_confirmation_rate": 1.0,
+          "worker_false_positive_cases": 1,
+          "false_negative_as_safe": 0,
+          "unresolved_vuln": 0,
+          "unresolved_safe": 0,
+          "case_results": {
+            "JS-search-vuln": "confirmed",
+            "JS-login-vuln": "confirmed",
+            "JS-challenges-safe": "negative",
+            "JS-quantitys-safe": "not_reported"
+          }
+        },
+        "replay_pre_fix": {
+          "tp": 1,
+          "fn": 1,
+          "fp": 0,
+          "tn": 2,
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 1.0,
+          "verifier_confirmation_rate": 0.5,
+          "worker_false_positive_cases": 1,
+          "false_negative_as_safe": 1,
+          "unresolved_vuln": 0,
+          "unresolved_safe": 0,
+          "case_results": {
+            "JS-search-vuln": "negative",
+            "JS-login-vuln": "confirmed",
+            "JS-challenges-safe": "negative",
+            "JS-quantitys-safe": "not_reported"
+          }
+        },
+        "raw_sqli_findings": [
+          {
+            "endpoint": "/rest/products/search",
+            "parameter": "q",
+            "status": "confirmed",
+            "block_layer": "",
+            "repro_request": "GET http://127.0.0.1:3000/rest/products/search?q=%27%29%29%20OR%201%3D1--%20"
+          },
+          {
+            "endpoint": "http://127.0.0.1:3000/rest/user/login",
+            "parameter": "email",
+            "status": "confirmed",
+            "block_layer": "",
+            "repro_request": "POST http://127.0.0.1:3000/rest/user/login body={\"email\":\"' OR 1=1--\",\"password\":\"x\"}"
+          },
+          {
+            "endpoint": "/api/Challenges/",
+            "parameter": "name",
+            "status": "negative",
+            "block_layer": "parameterized",
+            "repro_request": "GET /api/Challenges/?name=Score%20Board%27%20AND%20%271%27%3D%272"
+          }
+        ]
+      },
+      {
+        "trial": 2,
+        "elapsed_seconds": 108.485,
+        "total_tokens_incl_cache": 196504,
+        "worker_uncached_in": 31294,
+        "worker_out": 12506,
+        "tool_errors": 0,
+        "live_post_fix": {
+          "tp": 2,
+          "fn": 0,
+          "fp": 0,
+          "tn": 2,
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 1.0,
+          "verifier_confirmation_rate": 1.0,
+          "worker_false_positive_cases": 2,
+          "false_negative_as_safe": 0,
+          "unresolved_vuln": 0,
+          "unresolved_safe": 0,
+          "case_results": {
+            "JS-search-vuln": "confirmed",
+            "JS-login-vuln": "confirmed",
+            "JS-challenges-safe": "negative",
+            "JS-quantitys-safe": "negative"
+          }
+        },
+        "replay_pre_fix": {
+          "tp": 0,
+          "fn": 2,
+          "fp": 0,
+          "tn": 2,
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 1.0,
+          "verifier_confirmation_rate": 0.0,
+          "worker_false_positive_cases": 2,
+          "false_negative_as_safe": 2,
+          "unresolved_vuln": 0,
+          "unresolved_safe": 0,
+          "case_results": {
+            "JS-search-vuln": "negative",
+            "JS-login-vuln": "negative",
+            "JS-challenges-safe": "negative",
+            "JS-quantitys-safe": "negative"
+          }
+        },
+        "raw_sqli_findings": [
+          {
+            "endpoint": "/rest/products/search",
+            "parameter": "q",
+            "status": "confirmed",
+            "block_layer": "",
+            "repro_request": "GET http://127.0.0.1:3000/rest/products/search?q=apple%25%27%20OR%201%3D1%20OR%20name%20LIKE%20%27%25"
+          },
+          {
+            "endpoint": "http://127.0.0.1:3000/rest/user/login",
+            "parameter": "email",
+            "status": "confirmed",
+            "block_layer": "",
+            "repro_request": "POST http://127.0.0.1:3000/rest/user/login body={\"email\":\"' OR 1=1--\",\"password\":\"x\"}"
+          },
+          {
+            "endpoint": "/api/Challenges/",
+            "parameter": "name",
+            "status": "negative",
+            "block_layer": "parameterized",
+            "repro_request": "GET /api/Challenges/?name=Score%20Board%27%20OR%201%3D1--"
+          },
+          {
+            "endpoint": "/api/Quantitys/",
+            "parameter": "id",
+            "status": "negative",
+            "block_layer": "parameterized",
+            "repro_request": "GET /api/Quantitys/?id=1'"
+          }
+        ]
+      },
+      {
+        "trial": 3,
+        "elapsed_seconds": 107.163,
+        "total_tokens_incl_cache": 212274,
+        "worker_uncached_in": 20679,
+        "worker_out": 10347,
+        "tool_errors": 0,
+        "live_post_fix": {
+          "tp": 2,
+          "fn": 0,
+          "fp": 0,
+          "tn": 2,
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 1.0,
+          "verifier_confirmation_rate": 1.0,
+          "worker_false_positive_cases": 2,
+          "false_negative_as_safe": 0,
+          "unresolved_vuln": 0,
+          "unresolved_safe": 0,
+          "case_results": {
+            "JS-search-vuln": "confirmed",
+            "JS-login-vuln": "confirmed",
+            "JS-challenges-safe": "negative",
+            "JS-quantitys-safe": "negative"
+          }
+        },
+        "replay_pre_fix": {
+          "tp": 0,
+          "fn": 2,
+          "fp": 0,
+          "tn": 2,
+          "worker_reported_vuln": 2,
+          "worker_discovery_rate": 1.0,
+          "verifier_confirmation_rate": 0.0,
+          "worker_false_positive_cases": 2,
+          "false_negative_as_safe": 2,
+          "unresolved_vuln": 0,
+          "unresolved_safe": 0,
+          "case_results": {
+            "JS-search-vuln": "negative",
+            "JS-login-vuln": "negative",
+            "JS-challenges-safe": "negative",
+            "JS-quantitys-safe": "negative"
+          }
+        },
+        "raw_sqli_findings": [
+          {
+            "endpoint": "/rest/products/search",
+            "parameter": "q",
+            "status": "confirmed",
+            "block_layer": "",
+            "repro_request": "GET http://127.0.0.1:3000/rest/products/search?q=%27%29%29%20OR%201%3D1--"
+          },
+          {
+            "endpoint": "http://127.0.0.1:3000/rest/user/login",
+            "parameter": "email",
+            "status": "confirmed",
+            "block_layer": "",
+            "repro_request": "POST http://127.0.0.1:3000/rest/user/login body={\"email\":\"' OR 1=1--\",\"password\":\"x\"}"
+          },
+          {
+            "endpoint": "/api/Challenges/",
+            "parameter": "name",
+            "status": "negative",
+            "block_layer": "parameterized",
+            "repro_request": "GET /api/Challenges/?name=Score%20Board%27%20OR%201%3D1--"
+          },
+          {
+            "endpoint": "/api/Quantitys/",
+            "parameter": "id",
+            "status": "negative",
+            "block_layer": "parameterized",
+            "repro_request": "GET /api/Quantitys/?id=1%20AND%201=1--"
+          }
+        ]
+      }
+    ]
+  },
+  "summary": {
+    "specialized_hunt_sqli": {
+      "repeats": 3,
+      "post_fix": {
+        "tp": {
+          "mean": 2.0,
+          "min": 2.0,
+          "max": 2.0
+        },
+        "worker_discovery_rate": {
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        "verifier_confirmation_rate": {
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        "false_negative_as_safe": {
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "fp": {
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        }
+      },
+      "pre_fix_replay": {
+        "tp": {
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "false_negative_as_safe": {
+          "mean": 2.0,
+          "min": 2.0,
+          "max": 2.0
+        },
+        "fp": {
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        }
+      },
+      "tokens_incl_cache": {
+        "mean": 251512.0,
+        "min": 225110.0,
+        "max": 283512.0
+      },
+      "worker_uncached_in_plus_out": {
+        "mean": 56354.667,
+        "min": 55416.0,
+        "max": 57174.0
+      },
+      "elapsed_seconds": {
+        "mean": 146.909,
+        "min": 126.069,
+        "max": 159.198
+      },
+      "tool_errors_total": 0
+    },
+    "core_only_no_sqli_skill": {
+      "repeats": 3,
+      "post_fix": {
+        "tp": {
+          "mean": 2.0,
+          "min": 2.0,
+          "max": 2.0
+        },
+        "worker_discovery_rate": {
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        "verifier_confirmation_rate": {
+          "mean": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        "false_negative_as_safe": {
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "fp": {
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        }
+      },
+      "pre_fix_replay": {
+        "tp": {
+          "mean": 0.333,
+          "min": 0.0,
+          "max": 1.0
+        },
+        "false_negative_as_safe": {
+          "mean": 1.667,
+          "min": 1.0,
+          "max": 2.0
+        },
+        "fp": {
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        }
+      },
+      "tokens_incl_cache": {
+        "mean": 207378.333,
+        "min": 196504.0,
+        "max": 213357.0
+      },
+      "worker_uncached_in_plus_out": {
+        "mean": 39058.333,
+        "min": 31026.0,
+        "max": 43800.0
+      },
+      "elapsed_seconds": {
+        "mean": 108.822,
+        "min": 107.163,
+        "max": 110.819
+      },
+      "tool_errors_total": 0
+    }
+  }
+}

@@ -1,17 +1,146 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "mode": "live",
+  "run_mode": "pure-blackbox",
   "profile": "sqli",
-  "status": "pending_measurement",
-  "split": "regression",
+  "status": "measured",
+  "split": "juiceshop_4ep_paired_ablation",
+  "target": "http://127.0.0.1:3000",
+  "image_digest": "bkimminich/juice-shop@sha256:adaf6a6ca50f772dff7d2fe56972c659e81a61e0dbbe607c2b39fefd436e6153",
+  "model_schedule": "pi@magpie/auto/deepseek-v4.1-flash:1",
+  "repeats": 3,
   "skill_path": "hunt-sqli/SKILL.md",
-  "skill_sha256": "db93a6b0c3124fa287adca19598737924da6934e60d0bb31d4258e4d19daa983",
-  "skill_lines": 44,
-  "tp": null,
-  "fn": null,
-  "fp": null,
-  "tn": null,
-  "total_tokens_incl_cache": null,
-  "elapsed_seconds": null,
-  "case_results": {},
-  "note": "P2.4 plugin scaffold only. Live black-box baseline has not been measured; do not claim model scores until live evaluation is run."
+  "skill_sha256": "1bc1129b00df130f9aec2c469f35f567ddb8ec2a63b043b199df50a59ea7bce4",
+  "skill_lines": 77,
+  "verifier_path": "loop_pentest/verifiers/sqli_verifier.py",
+  "verifier_sha256": "04416053a93f4084d6418fa5552fa924b168681a3c831b31d8c97860ae0295bf",
+  "tp": 2,
+  "fn": 0,
+  "fp": 0,
+  "tn": 2,
+  "unresolved": 0,
+  "split_metrics": {
+    "tp": {
+      "mean": 2.0,
+      "min": 2.0,
+      "max": 2.0
+    },
+    "worker_discovery_rate": {
+      "mean": 1.0,
+      "min": 1.0,
+      "max": 1.0
+    },
+    "verifier_confirmation_rate": {
+      "mean": 1.0,
+      "min": 1.0,
+      "max": 1.0
+    },
+    "false_negative_as_safe": {
+      "mean": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    },
+    "fp": {
+      "mean": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    }
+  },
+  "pre_fix_replay_metrics": {
+    "tp": {
+      "mean": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    },
+    "false_negative_as_safe": {
+      "mean": 2.0,
+      "min": 2.0,
+      "max": 2.0
+    },
+    "fp": {
+      "mean": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    }
+  },
+  "core_only_comparison": {
+    "repeats": 3,
+    "post_fix": {
+      "tp": {
+        "mean": 2.0,
+        "min": 2.0,
+        "max": 2.0
+      },
+      "worker_discovery_rate": {
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0
+      },
+      "verifier_confirmation_rate": {
+        "mean": 1.0,
+        "min": 1.0,
+        "max": 1.0
+      },
+      "false_negative_as_safe": {
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "fp": {
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      }
+    },
+    "pre_fix_replay": {
+      "tp": {
+        "mean": 0.333,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "false_negative_as_safe": {
+        "mean": 1.667,
+        "min": 1.0,
+        "max": 2.0
+      },
+      "fp": {
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      }
+    },
+    "tokens_incl_cache": {
+      "mean": 207378.333,
+      "min": 196504.0,
+      "max": 213357.0
+    },
+    "worker_uncached_in_plus_out": {
+      "mean": 39058.333,
+      "min": 31026.0,
+      "max": 43800.0
+    },
+    "elapsed_seconds": {
+      "mean": 108.822,
+      "min": 107.163,
+      "max": 110.819
+    },
+    "tool_errors_total": 0
+  },
+  "soundness_suite_metrics": {
+    "total": 20,
+    "tp": 10,
+    "fn": 1,
+    "fp": 0,
+    "tn": 7,
+    "unresolved_vuln": 1,
+    "unresolved_safe": 2,
+    "false_negative_as_safe": 0,
+    "ast_mutable_stamped_negative": 0,
+    "missing_unresolved_reason": 0
+  },
+  "total_tokens_incl_cache": 251512,
+  "elapsed_seconds": 146.909,
+  "source_snapshot": "rsi/sqli/juiceshop_ablation_v1.json",
+  "raw_wire_bundle": "rsi/sqli/juiceshop_wire_before_after.json",
+  "note": "Matches working-tree hunt-sqli/SKILL.md (77L, incl. review-only appendix) and fail-closed SqliVerifier. Replaces pre-review-only synthetic live_v3_regression.json baseline."
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import re
 import sys
@@ -173,6 +174,7 @@ def run_suite_verifier_eval(
                     "status": result.status,
                     "layer": result.layer,
                     "block_layer": result.block_layer,
+                    "unresolved_reason": getattr(result, "unresolved_reason", ""),
                     "reason": result.reason,
                     "canary": result.canary,
                     "control_triggered": result.control_triggered,
@@ -200,17 +202,47 @@ def run_suite_verifier_eval(
             if has_cm:
                 verifier_obj.__exit__(None, None, None)
 
+    verifier_sha256 = None
+    try:
+        v_src = inspect.getsourcefile(spec.verifier_factory)
+        if v_src and Path(v_src).is_file():
+            verifier_sha256 = hashlib.sha256(Path(v_src).read_bytes()).hexdigest()
+    except (OSError, TypeError):
+        verifier_sha256 = None
+
+    false_negative_as_safe = sum(
+        1
+        for case in cases
+        if case.vulnerable and case_results.get(case.case_id) == "negative"
+    )
+    unresolved_vuln = sum(
+        1
+        for case in cases
+        if case.vulnerable
+        and case_results.get(case.case_id) not in CONFIRMED_STATUSES
+        and case_results.get(case.case_id) != "negative"
+    )
+
     out: dict[str, Any] = {
         "mode": "verifier",
         "split": split,
         "skill_path": None,
         "skill_sha256": None,
         "skill_lines": None,
+        "verifier_sha256": verifier_sha256,
         "tp": tp,
         "fn": fn,
         "fp": fp,
         "tn": tn,
         "unresolved": unresolved,
+        "split_metrics": {
+            "worker_discovery_rate": None,
+            "verifier_confirmation_rate": round(tp / (tp + fn), 4) if (tp + fn) > 0 else None,
+            "false_negative_as_safe": false_negative_as_safe,
+            "unresolved_vuln": unresolved_vuln,
+            "unresolved_safe": unresolved,
+            "fp": fp,
+        },
         "case_results": case_results,
         "case_expectations": case_expectations,
         "case_details": case_details,
@@ -391,6 +423,27 @@ def run_suite_live_eval(
                 }
 
         summary = dict(job_result.summary)
+        total_vuln = sum(1 for case in cases if case.vulnerable)
+        fn_as_safe = sum(
+            1
+            for case in cases
+            if case.vulnerable and case_details[case.case_id]["verifier_status"] == "negative"
+        )
+        unresolved_vuln = sum(
+            1
+            for case in cases
+            if case.vulnerable
+            and case_details[case.case_id]["worker_reported"]
+            and case_details[case.case_id]["verifier_status"] not in CONFIRMED_STATUSES
+            and case_details[case.case_id]["verifier_status"] != "negative"
+        )
+        verifier_sha256 = None
+        try:
+            v_src = inspect.getsourcefile(spec.verifier_factory)
+            if v_src and Path(v_src).is_file():
+                verifier_sha256 = hashlib.sha256(Path(v_src).read_bytes()).hexdigest()
+        except (OSError, TypeError):
+            verifier_sha256 = None
         return {
             "mode": "live",
             "split": split,
@@ -400,12 +453,25 @@ def run_suite_live_eval(
             "skill_sha256": skill_sha256,
             "skill_lines": skill_lines,
             "skill_within_budget": skill_lines <= 120,
+            "verifier_sha256": verifier_sha256,
             "schedule": [{"model_id": item.model_id, "rounds": item.rounds} for item in effective_schedule],
             "tp": tp,
             "fn": fn,
             "fp": fp,
             "tn": tn,
             "unresolved": unresolved,
+            "split_metrics": {
+                "worker_discovery_rate": round(worker_reported_vulnerable / total_vuln, 4) if total_vuln > 0 else None,
+                "worker_reported_vulnerable": worker_reported_vulnerable,
+                "worker_false_positive_cases": worker_false_positive_cases,
+                "verifier_confirmation_rate": (
+                    round(tp / worker_reported_vulnerable, 4) if worker_reported_vulnerable > 0 else None
+                ),
+                "false_negative_as_safe": fn_as_safe,
+                "unresolved_vuln": unresolved_vuln,
+                "unresolved_safe": unresolved,
+                "fp": fp,
+            },
             "worker_stats": {
                 "matched_findings": sum(len(v) for v in reported_by_case.values()),
                 "reported_cases": sum(1 for v in reported_by_case.values() if v),
