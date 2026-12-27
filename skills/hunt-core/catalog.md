@@ -61,3 +61,21 @@ observed / evidence_ref / missing / suggested_next
 - `internal`、shadow_asset、priority、`no_obvious_auth` 是待核对标签；后者与已保存 401 记录冲突时，先核对路径、实例、时间和响应正文，不按平台分数定性。
 - 限制在许可域族内的子域跳转，不等于已证明任意外部跳转；需明确许可列表与最终目的地约束。缺少政策或运行观测时保留 candidate/覆盖缺口。
 - XML 索引、SPA 壳、通用错误页要按真实内容区分；内容采集缺口不是目标缺陷。历史结论不直接搬成新 confirmed。
+
+## 运行态 / TSecBench 选册速查（Codex / Pi / loop_pentest）
+
+执行获准的 CTF / TSecBench 沙箱任务时，Agent 始终先读 `core.md`（运行态自动忽略各分册末尾 `review-only` 段），再按观察到的目标特征选主责分册（每次聚焦 1–2 个主边界，跨类线索记入 `coverage_notes` 后再切册）：
+
+| 目标特征 / 观察信号 | 优先加载分册 |
+|---|---|
+| 查询、搜索、登录 SQL 报错、排序 `sort`/分页 `limit`/过滤参数 | `hunt-sqli` |
+| 回显参数、富文本、评论/留言、DOM sink、CSP/模板渲染 | `hunt-xss` |
+| 多用户/多角色、`id`/`uid`/`order_id` 对象读取或管理接口 | `hunt-idor` |
+| 登录/注册/找回密码、JWT、Cookie 会话、OAuth 回调、代理头 | `hunt-authn` |
+| URL/webhook/图片代理/导入导出/PDF 渲染等服务端出站拉取 | `hunt-ssrf` |
+| 上传、下载、导出路径、归档解包（zip/tar）、模板/日志文件读写 | `hunt-file` |
+| 订单/余额/积分/优惠券/多步流程/重试幂等/并发扣减 | `hunt-logic` |
+| 跨源 `Origin` / `Access-Control-*` / 预检与凭据读取 | `hunt-cors` |
+| Cookie 自动鉴权下的状态变更、缺/弱 CSRF Token | `hunt-csrf` |
+| `next`/`redirect`/`return_url` 参数与 30x `Location` / 前端跳转 | `hunt-redirect` |
+| 调试/配置/备份/sourcemap/异常堆栈/多余 JSON 字段 | `hunt-disclosure` |

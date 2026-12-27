@@ -85,3 +85,15 @@ python -m unittest discover -s C:\Users\admin\.agents\skills\hunt-rsi\tests -p t
 ```
 
 校验器不证明正文真假、中性语义、实际执行过哪些测试、delta_from 的完整历史、N 次计划覆盖或预算台账；这些是维护者收口检查项。运行核对器不会自动开始下一轮，也不把任何结果回灌主动循环。
+
+## SQL-D1 的证据收口与台账复核（review-only；受限试点）
+
+复核最终消费位置时，维护者在单轮记录之外保存“case_id / 快照 / 主张范围 / source、标签、测试源码或执行观测 / 原件定位 / 支持例 / 相反解释或安全对照 / missing”。明确 test_state=source_only 或有实际执行原件支持的 executed；不得因文件名带 test、kind=observation 或摘要正确就当作已运行。
+
+- 结构门通过后，逐项核对正文是否支持主张的范围。只有静态链与测试源码时，保留 candidate/静态不支持/blocked；有限标签匹配器只能复算已封存断言，不能替代非作者语义复审或证明材料采集真实。
+- 台账以预先冻结的计划为基准：顺序轮 ID、scheduled 槽位、rework_of、父轮、上一有新增轮 delta_from、快照/技能摘要、实际复核定位、故障、用量与预算出口分开核对。复制记录、复用槽位、截断历史不满足 N 次；故障不产生阴性。
+- 将 contract_valid、review_complete、semantic_supported、effectiveness_proven 分列；作者一次静态自查及合成台账可说明本地判据行为，不能填成五轮、独立复审、盲留出效果或多模型结果。证据不足的规则仅合并为有范围的复核提示，效果主张继续 unverified。
+
+改了什么：为 SQL-D1 增加证据种类/主张范围及全台账收口判据，保持 hunt-review-v1 和原核对器不变。
+依据哪条证据：C02/C04 的相同 API 不同最终值、C05/C06 的源码/原测试与运行证据差别、C07 缺件控制；MUT-CONTROL/SLOT/HISTORY/FAILURE/SEMANTIC 的真实合成测试记录见 single-class-depth/runs/mutations/results.json。
+失效条件：作者注释和有限真值门不等于独立真值；运行真实性、未见留出、非作者复审与效果增益仍需外部验证。
