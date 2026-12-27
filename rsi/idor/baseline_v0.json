@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "profile": "idor",
+  "status": "pending_measurement",
+  "split": "regression",
+  "skill_path": "hunt-idor/SKILL.md",
+  "skill_sha256": "",
+  "skill_lines": 56,
+  "tp": null,
+  "fn": null,
+  "fp": null,
+  "tn": null,
+  "total_tokens_incl_cache": null,
+  "elapsed_seconds": null,
+  "case_results": {},
+  "note": "Initial IDOR vertical slice scaffold; record live baseline separately without overwriting this file."
+}

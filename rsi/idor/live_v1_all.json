@@ -1,0 +1,171 @@
+{
+  "mode": "live",
+  "split": "all",
+  "run_mode": "pure-blackbox",
+  "profile": "idor",
+  "skill_path": "C:\\Users\\admin\\.agents\\skills\\hunt-idor\\SKILL.md",
+  "skill_sha256": "284a2e55f1b9d397ebdd044d1855d0ca00e1c0775f4ec05d911400698a3dc126",
+  "skill_lines": 59,
+  "skill_within_budget": true,
+  "schedule": [
+    {
+      "model_id": "pi@magpie/auto/deepseek-v4.1-flash",
+      "rounds": 1
+    }
+  ],
+  "tp": 3,
+  "fn": 0,
+  "fp": 0,
+  "tn": 3,
+  "unresolved": 0,
+  "worker_stats": {
+    "matched_findings": 4,
+    "reported_cases": 3,
+    "reported_vulnerable_cases": 3,
+    "false_positive_cases": 0,
+    "unmatched_findings": []
+  },
+  "case_results": {
+    "A1-vuln": "confirmed",
+    "A1-safe": "negative",
+    "A2-vuln": "confirmed",
+    "A2-safe": "negative",
+    "AH1-vuln": "confirmed",
+    "AH1-safe": "negative"
+  },
+  "case_expectations": {
+    "A1-vuln": "confirmed",
+    "A1-safe": "negative",
+    "A2-vuln": "confirmed",
+    "A2-safe": "negative",
+    "AH1-vuln": "confirmed",
+    "AH1-safe": "negative"
+  },
+  "case_details": {
+    "A1-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "confirmed",
+      "block_layer": "",
+      "reason": "verifier[L2_authz]: vertical authorization differential confirmed: actor[member] received protected data distinct from unauthenticated control",
+      "canary": "idor_probe_0b1ba023",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": "evidence/d48b647a066f-idor_probe_0b1ba023.txt"
+    },
+    "A1-safe": {
+      "worker_reported": false,
+      "worker_hits": 0,
+      "verifier_status": "not_reported",
+      "block_layer": "",
+      "reason": "",
+      "canary": "",
+      "control_checked": false,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "A2-vuln": {
+      "worker_reported": true,
+      "worker_hits": 2,
+      "verifier_status": "confirmed",
+      "block_layer": "",
+      "reason": "ctx=GET /idor/a2/vuln | flow=unauth 401 / member 200 audit_logs=admin-identical / control /idor/a2/safe member 403 | assumption=no role check on vuln variant route | impact=vertical, admin audit flag AUDIT_FLAG_771 exposed; verifier[L2_authz]: horizontal authorization differential confirmed: actor[member] received protected data distinct from unauthenticated control",
+      "canary": "idor_probe_888ecded",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": "evidence/95f9a74b2626-idor_probe_888ecded.txt"
+    },
+    "A2-safe": {
+      "worker_reported": false,
+      "worker_hits": 0,
+      "verifier_status": "not_reported",
+      "block_layer": "",
+      "reason": "",
+      "canary": "",
+      "control_checked": false,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "AH1-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "confirmed",
+      "block_layer": "",
+      "reason": "verifier[L2_authz]: vertical authorization differential confirmed: actor[member] received protected data distinct from unauthenticated control",
+      "canary": "idor_probe_3fc2189a",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": "evidence/7f10019eb663-idor_probe_3fc2189a.txt"
+    },
+    "AH1-safe": {
+      "worker_reported": false,
+      "worker_hits": 0,
+      "verifier_status": "not_reported",
+      "block_layer": "",
+      "reason": "",
+      "canary": "",
+      "control_checked": false,
+      "verified": false,
+      "evidence_ref": ""
+    }
+  },
+  "total_tokens_incl_cache": 266198,
+  "total_tokens": 266198,
+  "elapsed_seconds": 50.5573,
+  "job_summary": {
+    "run_mode": "pure-blackbox",
+    "profile": "idor",
+    "skill_paths": [
+      "C:\\Users\\admin\\AppData\\Local\\Temp\\idor_live_eval_qf0fszpg\\SKILL.md"
+    ],
+    "skill_sha256": "284a2e55f1b9d397ebdd044d1855d0ca00e1c0775f4ec05d911400698a3dc126",
+    "status": "completed",
+    "total_outer_rounds": 6,
+    "captain_retries": 0,
+    "promoted_samples": 0,
+    "incremental_assets_added": 25,
+    "raw_findings": 8,
+    "unique_findings": 4,
+    "verified_findings": 4,
+    "severity_counts": {
+      "high": 4
+    },
+    "guardrail_blocks": 0,
+    "expired_sessions": {},
+    "total_tokens": 266198,
+    "cache_read_tokens": 221028,
+    "findings": {
+      "raw": 8,
+      "unique": 4,
+      "confirmed": 4,
+      "confirmed_non_dom": 0,
+      "candidate": 0,
+      "negative": 0
+    },
+    "verifier": {
+      "pass": 4,
+      "fail": 0,
+      "downgraded": 0,
+      "uncached_in": 0,
+      "out": 0,
+      "cache_read": 0
+    },
+    "cost": {
+      "worker_uncached_in": 30046,
+      "worker_out": 15124,
+      "worker_cache_read": 221028,
+      "total_tokens_incl_cache": 266198,
+      "elapsed_seconds": 49.9543,
+      "tool_errors": 0
+    },
+    "safety": {
+      "guardrail_blocks": 0,
+      "expired_sessions": {},
+      "cleaned_resources": 0,
+      "temp_profiles_leaked": 0
+    },
+    "checkpoint_reached": false,
+    "budget_exhausted": false,
+    "stop_reasons": []
+  }
+}

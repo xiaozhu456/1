@@ -59,6 +59,17 @@ class TestRsiDigestAndEvalGate(unittest.TestCase):
             ("real_defense", "csp"),
         )
         self.assertEqual(
+            classify_finding({"status": "negative", "block_layer": "parameterized"}),
+            ("real_defense", "parameterized"),
+        )
+        self.assertEqual(
+            classify_finding({"status": "negative", "block_layer": "authz"}),
+            ("real_defense", "authz"),
+        )
+        cleaned_multi = sanitize_text("canary sqli_probe_a1b2c3d4 and idor_probe_99887766")
+        self.assertNotIn("sqli_probe_a1b2c3d4", cleaned_multi)
+        self.assertNotIn("idor_probe_99887766", cleaned_multi)
+        self.assertEqual(
             classify_finding(
                 {
                     "status": "candidate",
