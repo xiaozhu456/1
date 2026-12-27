@@ -51,6 +51,7 @@ def run_verifier_eval(split: str = "regression") -> dict[str, Any]:
         )
         verifier = SqliVerifier()
         for case in cases:
+            gateway.reset_round_budget()
             result = verifier.verify(
                 case.to_finding(lab.base_url),
                 {lab.base_url},
@@ -203,18 +204,33 @@ def run_live_eval(
         with SqliLabServer() as lab:
             samples: list[TrafficSample] = []
             for index, case in enumerate(cases, start=1):
-                seed_value = quote(case.seed_value, safe="")
-                url = (
-                    f"{lab.base_url}{case.endpoint}?{case.parameter}={seed_value}"
-                    if case.parameter
-                    else f"{lab.base_url}{case.endpoint}"
-                )
+                if case.method.upper() == "GET":
+                    seed_value = quote(case.seed_value, safe="")
+                    url = (
+                        f"{lab.base_url}{case.endpoint}?{case.parameter}={seed_value}"
+                        if case.parameter
+                        else f"{lab.base_url}{case.endpoint}"
+                    )
+                    headers: dict[str, str] = {}
+                    body = ""
+                else:
+                    url = f"{lab.base_url}{case.endpoint}"
+                    body = case.build_body()
+                    headers = (
+                        {"Content-Type": "application/json"}
+                        if case.body_format == "json"
+                        else {"Content-Type": "application/x-www-form-urlencoded"}
+                        if case.body_format == "form"
+                        else {}
+                    )
                 samples.append(
                     TrafficSample(
                         sample_id=f"case-{index:02d}",
-                        method="GET",
+                        method=case.method.upper(),
                         url=url,
                         role="anonymous",
+                        headers=headers,
+                        body=body,
                     )
                 )
 
@@ -393,7 +409,11 @@ def compare_skills(
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="SQLi paired lab evaluation and RSI gate")
     parser.add_argument("--mode", choices=("verifier", "live"), default="verifier")
-    parser.add_argument("--split", choices=("regression",), default="regression")
+    parser.add_argument(
+        "--split",
+        choices=("regression", "extended", "holdout", "all"),
+        default="regression",
+    )
     parser.add_argument("--compare", nargs=2, metavar=("OLD", "NEW"), help="Compare two eval JSON files")
     parser.add_argument(
         "--compare-skills",

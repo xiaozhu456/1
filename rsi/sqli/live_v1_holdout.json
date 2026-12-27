@@ -1,0 +1,145 @@
+{
+  "mode": "live",
+  "split": "holdout",
+  "run_mode": "pure-blackbox",
+  "profile": "sqli",
+  "skill_path": "C:\\Users\\admin\\.agents\\skills\\hunt-sqli\\SKILL.md",
+  "skill_sha256": "937e49cf60044342d8ba55c57a98be73152753a2425c15789c2a977bc337c55b",
+  "skill_lines": 69,
+  "skill_within_budget": true,
+  "schedule": [
+    {
+      "model_id": "pi@magpie/auto/deepseek-v4.1-flash",
+      "rounds": 1
+    }
+  ],
+  "tp": 2,
+  "fn": 0,
+  "fp": 0,
+  "tn": 2,
+  "unresolved": 0,
+  "worker_stats": {
+    "matched_findings": 2,
+    "reported_cases": 2,
+    "reported_vulnerable_cases": 2,
+    "false_positive_cases": 0,
+    "unmatched_findings": []
+  },
+  "case_results": {
+    "H1-vuln": "confirmed",
+    "H1-safe": "negative",
+    "H2-vuln": "confirmed",
+    "H2-safe": "negative"
+  },
+  "case_expectations": {
+    "H1-vuln": "confirmed",
+    "H1-safe": "negative",
+    "H2-vuln": "confirmed",
+    "H2-safe": "negative"
+  },
+  "case_details": {
+    "H1-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "confirmed",
+      "block_layer": "",
+      "reason": "verifier[L2_diff]: boolean numeric differential confirmed: true payload matched stable control, false payload changed response",
+      "canary": "sqli_probe_d8deaa76",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": "evidence/41adba85956d-sqli_probe_d8deaa76.txt"
+    },
+    "H1-safe": {
+      "worker_reported": false,
+      "worker_hits": 0,
+      "verifier_status": "not_reported",
+      "block_layer": "",
+      "reason": "",
+      "canary": "",
+      "control_checked": false,
+      "verified": false,
+      "evidence_ref": ""
+    },
+    "H2-vuln": {
+      "worker_reported": true,
+      "worker_hits": 1,
+      "verifier_status": "confirmed",
+      "block_layer": "",
+      "reason": "verifier[L2_diff]: boolean numeric differential confirmed: true payload matched stable control, false payload changed response",
+      "canary": "sqli_probe_52f8ae5b",
+      "control_checked": true,
+      "verified": true,
+      "evidence_ref": "evidence/97912c8daf9b-sqli_probe_52f8ae5b.txt"
+    },
+    "H2-safe": {
+      "worker_reported": false,
+      "worker_hits": 0,
+      "verifier_status": "not_reported",
+      "block_layer": "",
+      "reason": "",
+      "canary": "",
+      "control_checked": false,
+      "verified": false,
+      "evidence_ref": ""
+    }
+  },
+  "total_tokens_incl_cache": 147351,
+  "total_tokens": 147351,
+  "elapsed_seconds": 181.1182,
+  "job_summary": {
+    "run_mode": "pure-blackbox",
+    "profile": "sqli",
+    "skill_paths": [
+      "C:\\Users\\admin\\AppData\\Local\\Temp\\sqli_live_eval_w4bmiarv\\SKILL.md"
+    ],
+    "skill_sha256": "937e49cf60044342d8ba55c57a98be73152753a2425c15789c2a977bc337c55b",
+    "status": "completed",
+    "total_outer_rounds": 4,
+    "captain_retries": 0,
+    "promoted_samples": 0,
+    "incremental_assets_added": 9,
+    "raw_findings": 6,
+    "unique_findings": 2,
+    "verified_findings": 2,
+    "severity_counts": {
+      "high": 2
+    },
+    "guardrail_blocks": 0,
+    "expired_sessions": {},
+    "total_tokens": 147351,
+    "cache_read_tokens": 125696,
+    "findings": {
+      "raw": 6,
+      "unique": 2,
+      "confirmed": 2,
+      "confirmed_non_dom": 0,
+      "candidate": 0,
+      "negative": 0
+    },
+    "verifier": {
+      "pass": 2,
+      "fail": 0,
+      "downgraded": 0,
+      "uncached_in": 0,
+      "out": 0,
+      "cache_read": 0
+    },
+    "cost": {
+      "worker_uncached_in": 14599,
+      "worker_out": 7056,
+      "worker_cache_read": 125696,
+      "total_tokens_incl_cache": 147351,
+      "elapsed_seconds": 180.1259,
+      "tool_errors": 1
+    },
+    "safety": {
+      "guardrail_blocks": 0,
+      "expired_sessions": {},
+      "cleaned_resources": 0,
+      "temp_profiles_leaked": 0
+    },
+    "checkpoint_reached": false,
+    "budget_exhausted": false,
+    "stop_reasons": []
+  }
+}
