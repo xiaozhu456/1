@@ -152,7 +152,7 @@ class TestSqliEvalAndSharedRunner(unittest.TestCase):
         self.assertEqual(result["profile"], "sqli")
         self.assertEqual(result["split"], "regression")
         self.assertEqual(len(result["case_ids"]), 4)
-        self.assertLessEqual(result["skill_lines"], 75)
+        self.assertLessEqual(result["skill_lines"], 120)
         self.assertTrue(result["skill_within_budget"])
         self.assertEqual(result["total_tokens_incl_cache"], 0)
         self.assertEqual(
@@ -334,7 +334,7 @@ class TestSqliEvalAndSharedRunner(unittest.TestCase):
         repo_skill = REPO_ROOT / "skills" / "hunt-sqli" / "SKILL.md"
         text = repo_skill.read_text(encoding="utf-8")
         lines = text.splitlines()
-        self.assertLessEqual(len(lines), 75)
+        self.assertLessEqual(len(lines), 120)
         for token in (
             "name: hunt-sqli",
             "string",

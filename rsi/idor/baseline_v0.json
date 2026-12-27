@@ -1,17 +1,36 @@
 {
   "schema_version": 1,
+  "mode": "live",
+  "run_mode": "pure-blackbox",
   "profile": "idor",
-  "status": "pending_measurement",
-  "split": "regression",
+  "status": "measured",
+  "split": "all",
   "skill_path": "hunt-idor/SKILL.md",
-  "skill_sha256": "",
-  "skill_lines": 56,
-  "tp": null,
-  "fn": null,
-  "fp": null,
-  "tn": null,
-  "total_tokens_incl_cache": null,
-  "elapsed_seconds": null,
-  "case_results": {},
-  "note": "Initial IDOR vertical slice scaffold; record live baseline separately without overwriting this file."
+  "skill_sha256": "284a2e55f1b9d397ebdd044d1855d0ca00e1c0775f4ec05d911400698a3dc126",
+  "skill_lines": 59,
+  "tp": 3,
+  "fn": 0,
+  "fp": 0,
+  "tn": 3,
+  "unresolved": 0,
+  "total_tokens_incl_cache": 266198,
+  "elapsed_seconds": 50.5573,
+  "case_results": {
+    "A1-vuln": "confirmed",
+    "A1-safe": "negative",
+    "A2-vuln": "confirmed",
+    "A2-safe": "negative",
+    "AH1-vuln": "confirmed",
+    "AH1-safe": "negative"
+  },
+  "case_expectations": {
+    "A1-vuln": "confirmed",
+    "A1-safe": "negative",
+    "A2-vuln": "confirmed",
+    "A2-safe": "negative",
+    "AH1-vuln": "confirmed",
+    "AH1-safe": "negative"
+  },
+  "source_snapshot": "rsi/idor/live_v1_all.json",
+  "note": "First measured live baseline on paired horizontal/vertical/POST-JSON lab (pre-review-only appendix); zero edits to engine.py or proxy.py."
 }
