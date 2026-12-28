@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
 import {
+  ATTACK_PATH_PATTERN_LABEL,
   CATEGORY_LABEL,
   CHANGE_TYPE_LABEL,
   KIND_LABEL,
@@ -30,23 +31,35 @@ const changeTab = ref<'instant' | 'daily_digest'>('instant')
 const changes = ref<any[]>([])
 const fanout = ref<Record<string, any>>({})
 const scanStatus = ref<any>(null)
+const attackPaths = ref<any[]>([])
+const attackPathsByPattern = ref<Record<string, number>>({})
+const attackPathFilter = ref<string>('all')
 
 async function refresh() {
   if (!props.projectId) return
-  const [ov, top, ovl, ch, st] = await Promise.all([
+  const [ov, top, ovl, ch, st, ap] = await Promise.all([
     api.overview(props.projectId),
     api.listNodes(props.projectId, { kind: 'service', only_rep: false, hide_suppressed: true, limit: 10 }),
     api.overlaps(),
     api.listChanges(props.projectId, { digest_bucket: changeTab.value, limit: 100 }),
     api.getScanStatus(props.projectId).catch(() => null),
+    api.listAttackPaths(props.projectId, { limit: 30 }).catch(() => ({ items: [], by_pattern: {} })),
   ])
   overview.value = ov
   scanStatus.value = st
+  attackPaths.value = ap?.items || []
+  attackPathsByPattern.value = ap?.by_pattern || {}
   topAssets.value = (top?.items || []).slice().sort((a: any, b: any) => Number(b.priority_score || 0) - Number(a.priority_score || 0))
   overlaps.value = ovl
   changes.value = ch
   fanout.value = ov?.latest_run?.seed_fanout || {}
 }
+
+const filteredAttackPaths = computed(() =>
+  attackPathFilter.value === 'all'
+    ? attackPaths.value
+    : attackPaths.value.filter((x: any) => x.pattern === attackPathFilter.value),
+)
 
 watch(() => [props.projectId, changeTab.value], refresh, { immediate: true })
 
@@ -157,6 +170,62 @@ async function muteRule(row: any) {
         <span>降噪规则 <b>{{ overview?.suppression_rules_count || 0 }}</b></span>
         <span>鉴权离群点 <b style="color:#dc2626">{{ overview?.auth_outliers || 0 }}</b></span>
       </div>
+    </div>
+
+    <!-- 图谱级攻击路径自动合成 (v3.2) -->
+    <div v-if="attackPaths.length" class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">图谱攻击路径自动合成（{{ attackPaths.length }} 条高优路径）</div>
+          <div class="card-sub">基于同机部署、测试↔生产镜像、同族鉴权离群与 C→B 端白盒关联自动推理出的跨节点切入路径</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <el-button size="small" :type="attackPathFilter === 'all' ? 'primary' : 'default'" @click="attackPathFilter = 'all'">全部 ({{ attackPaths.length }})</el-button>
+          <el-button
+            v-for="(cnt, pat) in attackPathsByPattern"
+            :key="pat"
+            size="small"
+            :type="attackPathFilter === pat ? 'primary' : 'default'"
+            @click="attackPathFilter = String(pat)"
+          >
+            {{ ATTACK_PATH_PATTERN_LABEL[pat] || pat }} ({{ cnt }})
+          </el-button>
+        </div>
+      </div>
+      <el-table :data="filteredAttackPaths" size="small" stripe max-height="300">
+        <el-table-column label="评分" width="84">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.severity === 'critical' ? 'danger' : 'warning'">
+              {{ row.score }} · {{ row.severity === 'critical' ? '高危' : '中危' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="路径类型" width="130">
+          <template #default="{ row }">
+            <el-tag size="small" effect="plain">{{ ATTACK_PATH_PATTERN_LABEL[row.pattern] || row.pattern }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="切入入口 → 关联目标" min-width="300">
+          <template #default="{ row }">
+            <div class="mono" style="font-size:12px">
+              <a href="javascript:void(0)" style="color:#0284c7;text-decoration:none" @click="emit('open-node', row.entry.id)">{{ row.entry.url }}</a>
+              <span v-if="row.target.id !== row.entry.id" style="color:#64748b"> → </span>
+              <a v-if="row.target.id !== row.entry.id" href="javascript:void(0)" style="color:#b91c1c;text-decoration:none" @click="emit('open-node', row.target.id)">{{ row.target.url }}</a>
+            </div>
+            <div style="font-size:11px;color:#64748b;margin-top:2px">{{ row.next_step }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="关键依据" min-width="200">
+          <template #default="{ row }">
+            <span v-for="sig in (row.signals || []).slice(0, 4)" :key="sig" class="reason-tag">{{ sig }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="75" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" link type="primary" @click="emit('open-graph', row.entry.id)">看图</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
     </div>
 
     <!-- 最核心：哪些资产有价值、为什么 -->

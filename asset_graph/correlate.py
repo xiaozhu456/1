@@ -655,6 +655,38 @@ def build_correlations_and_scores(
             score += 15
             reasons.append("sourcemap_declared")
 
+        # v3.2 Frontend white-box clue weighting (auth whitelist, env config, error dict, role/C-B, microapp, callback)
+        fi_obj = props.get("frontend_intel") if isinstance(props.get("frontend_intel"), dict) else {}
+        fi_auth = fi_obj.get("auth_profile") if isinstance(fi_obj.get("auth_profile"), dict) else {}
+        fi_wl = list(fi_auth.get("whitelist_paths") or [])
+        if fi_wl:
+            score += 12
+            reasons.append(f"frontend_auth_whitelist(n={len(fi_wl)})")
+        fi_envs = fi_obj.get("env_config_map") if isinstance(fi_obj.get("env_config_map"), dict) else {}
+        if fi_envs:
+            score += 10
+            reasons.append(f"frontend_env_config(n={len(fi_envs)})")
+        fi_errs = [e for e in (fi_obj.get("error_code_dict") or []) if isinstance(e, dict)]
+        has_admin_err = any(
+            any(kw in f"{e.get('code', '')} {e.get('msg', '')}".lower() for kw in _ADMIN_ERR_KEYWORDS)
+            for e in fi_errs
+        )
+        if len(fi_errs) >= 3 or has_admin_err:
+            score += 8
+            reasons.append(f"frontend_error_dict(n={len(fi_errs)})")
+        if ClueType.AUTH_FIELD_HINT.value in ctype_set and (
+            ClueType.B_SIDE_KEYWORD.value in ctype_set or str(n.get("side_tag") or "") == SideTag.C_SIDE.value
+        ):
+            score += 10
+            reasons.append("frontend_role_cb_hint")
+        if props.get("is_microapp_entry") or ClueType.MICROAPP_ENTRY.value in ctype_set:
+            score += 8
+            reasons.append("microapp_surface")
+        fi_cb_params = list(fi_obj.get("callback_params") or [])
+        if fi_cb_params:
+            score += 6
+            reasons.append(f"frontend_callback_surface(n={len(fi_cb_params)})")
+
         if nid in cb_services or ClueType.B_SIDE_KEYWORD.value in ctype_set:
             score += 15
             reasons.append("c_to_b_linked")
@@ -692,6 +724,8 @@ def build_correlations_and_scores(
         for pnid, pscore, preasons in priority_bulk:
             store.update_node_priority(pnid, pscore, preasons)
 
+    attack_paths = synthesize_attack_paths(store, project, limit=100)
+
     return {
         "env_pairs": env_pairs_added,
         "origin_candidates": origin_candidates_added,
@@ -704,7 +738,356 @@ def build_correlations_and_scores(
         "shadow_assets": shadow_found,
         "auth_outliers": len(outlier_svcs),
         "total_clues": len(clues),
+        "attack_paths": len(attack_paths),
     }
+
+
+_ADMIN_ERR_KEYWORDS = (
+    "admin", "role", "permission", "forbidden", "super", "privilege",
+    "管理员", "权限", "超级", "后台",
+)
+
+_WEAK_AUTH_SCHEMES = {AuthScheme.NO_OBVIOUS_AUTH.value, AuthScheme.UNKNOWN.value}
+_STRONG_AUTH_SCHEMES = {AuthScheme.SSO_REDIRECT.value, AuthScheme.JWT_BEARER.value, AuthScheme.SESSION_COOKIE.value}
+
+
+def _node_brief(n: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": n["id"],
+        "url": n["canonical_key"],
+        "env": _service_env(n),
+        "category": str(n.get("asset_category") or AssetCategory.UNKNOWN.value),
+        "side_tag": str(n.get("side_tag") or SideTag.UNKNOWN.value),
+        "auth_scheme": str(n.get("auth_scheme") or AuthScheme.UNKNOWN.value),
+        "liveness_tier": str(n.get("liveness_tier") or LivenessTier.UNKNOWN.value),
+        "priority_score": int(n.get("priority_score") or 0),
+        "legacy_score": int(n.get("legacy_score") or 0),
+    }
+
+
+def _is_usable_service(n: dict[str, Any]) -> bool:
+    if n.get("kind") != NodeKind.SERVICE.value:
+        return False
+    if not _node_in_scope(n) or n.get("lifecycle") == "suppressed":
+        return False
+    if n.get("liveness_tier") == LivenessTier.UNREACHABLE.value:
+        return False
+    if (n.get("props") or {}).get("tarpit_suspected"):
+        return False
+    return True
+
+
+def synthesize_attack_paths(
+    store: SQLiteAssetStore,
+    project: str,
+    *,
+    limit: int = 40,
+) -> list[dict[str, Any]]:
+    """v3.2 Graph-level attack path synthesizer producing deterministic cross-node paths."""
+    nodes = store.list_nodes(project, include_inferred=True)
+    by_id = {n["id"]: n for n in nodes}
+    edges = store.list_edges(project)
+    clusters = {c["id"]: c for c in store.list_clusters(project)}
+
+    usable_svcs = {n["id"]: n for n in nodes if _is_usable_service(n)}
+    if not usable_svcs:
+        return []
+
+    svc_clue_types: dict[str, set[str]] = {}
+    ip_to_svcs: dict[str, list[str]] = {}
+    dom_to_ips: dict[str, set[str]] = {}
+    svc_to_ips: dict[str, set[str]] = {}
+    for e in edges:
+        rel = str(e.get("rel") or "")
+        src_id, dst_id = e["src_id"], e["dst_id"]
+        src_n, dst_n = by_id.get(src_id), by_id.get(dst_id)
+        if not src_n or not dst_n:
+            continue
+        if rel == EdgeRel.DISCOVERED_BY_CLUE.value and src_id in usable_svcs and dst_n["kind"] == NodeKind.CLUE.value:
+            ct = str((dst_n.get("props") or {}).get("clue_type") or "")
+            if ct:
+                svc_clue_types.setdefault(src_id, set()).add(ct)
+        elif rel == EdgeRel.SERVES.value and src_n["kind"] == NodeKind.IP.value and dst_id in usable_svcs:
+            ip_to_svcs.setdefault(src_id, []).append(dst_id)
+            svc_to_ips.setdefault(dst_id, set()).add(src_id)
+        elif rel == EdgeRel.RESOLVES_TO.value and src_n["kind"] == NodeKind.DOMAIN.value and dst_n["kind"] == NodeKind.IP.value:
+            dom_to_ips.setdefault(src_n["canonical_key"], set()).add(dst_id)
+
+    # Also resolve service -> ip via host domain when SERVES edge wasn't explicitly written
+    for sid, sn in usable_svcs.items():
+        host = str((sn.get("props") or {}).get("host") or "").lower()
+        for ip_id in dom_to_ips.get(host, ()):
+            if sid not in ip_to_svcs.get(ip_id, ()):
+                ip_to_svcs.setdefault(ip_id, []).append(sid)
+                svc_to_ips.setdefault(sid, set()).add(ip_id)
+
+    raw_paths: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    def _add_path(item: dict[str, Any]) -> None:
+        key = (item["pattern"], item["entry"]["id"], item["target"]["id"])
+        cur = raw_paths.get(key)
+        if cur is None or int(item["score"]) > int(cur["score"]):
+            raw_paths[key] = item
+
+    # Pattern 1: legacy_cohosted_core (weak/legacy/edge service sharing a non-CDN IP with core business service)
+    for ip_id, sids in ip_to_svcs.items():
+        ip_node = by_id.get(ip_id)
+        if not ip_node:
+            continue
+        ip_props = ip_node.get("props") or {}
+        if ip_props.get("cdn_waf_vendor"):
+            continue
+        uniq_sids = list(dict.fromkeys(sids))
+        if len(uniq_sids) < 2:
+            continue
+        weak_entries = [
+            usable_svcs[sid]
+            for sid in uniq_sids
+            if int(usable_svcs[sid].get("legacy_score") or 0) >= 20
+            or str(usable_svcs[sid].get("asset_category") or "") in _NON_BUSINESS_CATS
+            or usable_svcs[sid].get("liveness_tier") == LivenessTier.TCP_ONLY.value
+            or _service_env(usable_svcs[sid]) in _NON_PROD_ENVS
+        ]
+        core_targets = [
+            usable_svcs[sid]
+            for sid in uniq_sids
+            if usable_svcs[sid].get("liveness_tier") in (LivenessTier.BIZ_ALIVE.value, LivenessTier.AUTH_GATED.value)
+            and (
+                int(usable_svcs[sid].get("priority_score") or 0) >= 30
+                or str(usable_svcs[sid].get("asset_category") or "") in (AssetCategory.BUSINESS_WEB.value, AssetCategory.API_GATEWAY.value)
+            )
+            and _service_env(usable_svcs[sid]) not in _NON_PROD_ENVS
+        ]
+        if not weak_entries or not core_targets:
+            continue
+        weak_entries.sort(key=lambda x: (-int(x.get("legacy_score") or 0), -int(x.get("priority_score") or 0), x["canonical_key"]))
+        core_targets.sort(key=lambda x: (-int(x.get("priority_score") or 0), x["canonical_key"]))
+        for entry_n in weak_entries[:3]:
+            for target_n in core_targets[:3]:
+                if entry_n["id"] == target_n["id"]:
+                    continue
+                signals: list[str] = [f"shared_non_cdn_ip:{ip_node['canonical_key']}"]
+                score = 65
+                if int(entry_n.get("legacy_score") or 0) >= 40:
+                    score += 15
+                    signals.append(f"legacy_score={entry_n['legacy_score']}")
+                if str(entry_n.get("asset_category") or "") in _NON_BUSINESS_CATS:
+                    score += 10
+                    signals.append(f"edge_cat={entry_n['asset_category']}")
+                if entry_n.get("liveness_tier") == LivenessTier.TCP_ONLY.value:
+                    score += 8
+                    signals.append("tcp_only_middleware")
+                if ip_props.get("internetdb_vulns"):
+                    score += 10
+                    signals.append(f"ip_cves={len(ip_props['internetdb_vulns'])}")
+                score = min(100, score)
+                _add_path({
+                    "id": f"ap:legacy_cohosted_core:{entry_n['id'][:8]}:{target_n['id'][:8]}",
+                    "pattern": "legacy_cohosted_core",
+                    "title": f"老旧/边缘服务与核心同机部署 ({ip_node['canonical_key']})",
+                    "severity": "critical" if score >= 85 else "high",
+                    "score": score,
+                    "confidence": 85,
+                    "entry": _node_brief(entry_n),
+                    "target": _node_brief(target_n),
+                    "hops": [
+                        {"rel": "serves", "from": ip_node["canonical_key"], "to": entry_n["canonical_key"], "evidence": f"ip={ip_node['canonical_key']}"},
+                        {"rel": "serves", "from": ip_node["canonical_key"], "to": target_n["canonical_key"], "evidence": f"subnet={ip_props.get('subnet_24', '')}"},
+                    ],
+                    "signals": signals,
+                    "next_step": f"优先排查低维护入口 {entry_n['canonical_key']} 的中间件/默认配置与老版本接口，验证同宿主机横向影响面。",
+                })
+
+    # Pattern 2: nonprod_mirrors_prod (env_pair connecting dev/test/uat/pre/gray/legacy to prod)
+    for e in edges:
+        if str(e.get("rel") or "") != EdgeRel.ENV_PAIR.value:
+            continue
+        sn, dn = usable_svcs.get(e["src_id"]), usable_svcs.get(e["dst_id"])
+        if not sn or not dn or sn["id"] == dn["id"]:
+            continue
+        s_env, d_env = _service_env(sn), _service_env(dn)
+        if s_env in _NON_PROD_ENVS and d_env not in _NON_PROD_ENVS:
+            entry_n, target_n = sn, dn
+        elif d_env in _NON_PROD_ENVS and s_env not in _NON_PROD_ENVS:
+            entry_n, target_n = dn, sn
+        else:
+            continue
+        signals = [f"env_pair:{_service_env(entry_n)}->{_service_env(target_n) or 'prod'}", f"ev={e.get('evidence_ref') or 'correlate'}"]
+        score = 72
+        e_auth = str(entry_n.get("auth_scheme") or "")
+        t_auth = str(target_n.get("auth_scheme") or "")
+        if e_auth in _WEAK_AUTH_SCHEMES and t_auth in _STRONG_AUTH_SCHEMES:
+            score += 15
+            signals.append(f"weaker_auth:{e_auth}<{t_auth}")
+        if not (entry_n.get("props") or {}).get("cdn_waf_vendor") and (target_n.get("props") or {}).get("cdn_waf_vendor"):
+            score += 10
+            signals.append("nonprod_no_waf")
+        if ((entry_n.get("props") or {}).get("frontend_intel") or {}).get("auth_profile", {}).get("whitelist_paths"):
+            score += 8
+            signals.append("frontend_auth_whitelist")
+        score = min(100, score)
+        _add_path({
+            "id": f"ap:nonprod_mirrors_prod:{entry_n['id'][:8]}:{target_n['id'][:8]}",
+            "pattern": "nonprod_mirrors_prod",
+            "title": f"测试/预发环境同源镜像生产 ({_service_env(entry_n)} → prod)",
+            "severity": "critical" if score >= 85 else "high",
+            "score": score,
+            "confidence": int(e.get("confidence") or 75),
+            "entry": _node_brief(entry_n),
+            "target": _node_brief(target_n),
+            "hops": [
+                {"rel": "env_pair", "from": entry_n["canonical_key"], "to": target_n["canonical_key"], "evidence": str(e.get("evidence_ref") or "env_pair")},
+            ],
+            "signals": signals,
+            "next_step": f"先在弱防护测试入口 {entry_n['canonical_key']} 梳理接口、鉴权与配置差异，再在授权范围内比对生产 {target_n['canonical_key']}。",
+        })
+
+    # Pattern 3: family_auth_outlier (auth_inconsistency_outlier or weak-auth peer inside same fingerprint/SSO/custom family)
+    family_neighbors: dict[str, list[tuple[str, str, str]]] = {}
+    for e in edges:
+        rel = str(e.get("rel") or "")
+        if rel not in (EdgeRel.SAME_FINGERPRINT.value, EdgeRel.CUSTOM_SIG_GROUP.value, EdgeRel.SSO_LINKED.value):
+            continue
+        a, b = e["src_id"], e["dst_id"]
+        if a in usable_svcs and b in usable_svcs and a != b:
+            ev = str(e.get("evidence_ref") or rel)
+            family_neighbors.setdefault(a, []).append((b, rel, ev))
+            family_neighbors.setdefault(b, []).append((a, rel, ev))
+    by_cluster: dict[str, list[str]] = {}
+    for sid, sn in usable_svcs.items():
+        cid = sn.get("cluster_id")
+        cobj = clusters.get(cid) if cid else None
+        if cid and cobj and not cobj.get("is_generic_default") and int(cobj.get("member_count") or 0) >= 2:
+            by_cluster.setdefault(cid, []).append(sid)
+    for cid, members in by_cluster.items():
+        for a in members:
+            for b in members:
+                if a != b:
+                    family_neighbors.setdefault(a, []).append((b, "same_cluster", f"cluster:{cid[:8]}"))
+
+    for sid, sn in usable_svcs.items():
+        sp = sn.get("props") or {}
+        s_auth = str(sn.get("auth_scheme") or "")
+        is_outlier = bool(sp.get("auth_inconsistency_outlier")) or (s_auth == AuthScheme.NO_OBVIOUS_AUTH.value)
+        if not is_outlier:
+            continue
+        strong_peers = [
+            (peer_id, rel, ev)
+            for peer_id, rel, ev in family_neighbors.get(sid, ())
+            if str(usable_svcs[peer_id].get("auth_scheme") or "") in _STRONG_AUTH_SCHEMES
+        ]
+        if not strong_peers:
+            continue
+        strong_peers.sort(key=lambda x: (-int(usable_svcs[x[0]].get("priority_score") or 0), usable_svcs[x[0]]["canonical_key"]))
+        peer_id, rel, ev = strong_peers[0]
+        target_n = usable_svcs[peer_id]
+        uniq_peers = len({p[0] for p in strong_peers})
+        score = min(100, 74 + (12 if sp.get("auth_inconsistency_outlier") else 0) + min(12, uniq_peers * 3))
+        signals = [f"outlier_auth={s_auth}", f"peer_auth={target_n.get('auth_scheme')}", f"family_peers={uniq_peers}", f"rel={rel}"]
+        _add_path({
+            "id": f"ap:family_auth_outlier:{sn['id'][:8]}:{target_n['id'][:8]}",
+            "pattern": "family_auth_outlier",
+            "title": f"同族/同 SSO 鉴权离群薄弱子系统（波及 {uniq_peers} 个同源节点）",
+            "severity": "critical" if score >= 85 else "high",
+            "score": score,
+            "confidence": 82,
+            "entry": _node_brief(sn),
+            "target": _node_brief(target_n),
+            "hops": [
+                {"rel": rel, "from": sn["canonical_key"], "to": target_n["canonical_key"], "evidence": ev},
+            ],
+            "signals": signals,
+            "next_step": f"核查弱鉴权离群节点 {sn['canonical_key']} 是否缺少 SSO/Token 校验，确认同框架缺陷是否影响 {target_n['canonical_key']} 等 {uniq_peers} 个同源系统。",
+        })
+
+    # Pattern 4: c_to_b_vertical_bridge (C-side linked to B-side via c_b_hint/sso_linked, or rich C-side role+B-keyword+whitelist self-clue)
+    cb_pair_added: set[str] = set()
+    for e in edges:
+        rel = str(e.get("rel") or "")
+        if rel not in (EdgeRel.C_B_HINT.value, EdgeRel.SSO_LINKED.value):
+            continue
+        sn, dn = usable_svcs.get(e["src_id"]), usable_svcs.get(e["dst_id"])
+        if not sn or not dn or sn["id"] == dn["id"]:
+            continue
+        s_side, d_side = str(sn.get("side_tag") or ""), str(dn.get("side_tag") or "")
+        if s_side == SideTag.C_SIDE.value and (d_side == SideTag.B_SIDE.value or str(dn.get("asset_category") or "") in _NON_BUSINESS_CATS):
+            entry_n, target_n = sn, dn
+        elif d_side == SideTag.C_SIDE.value and (s_side == SideTag.B_SIDE.value or str(sn.get("asset_category") or "") in _NON_BUSINESS_CATS):
+            entry_n, target_n = dn, sn
+        elif rel == EdgeRel.C_B_HINT.value:
+            entry_n, target_n = sn, dn
+        else:
+            continue
+        cb_pair_added.add(entry_n["id"])
+        e_clues = svc_clue_types.get(entry_n["id"], set())
+        t_props = target_n.get("props") or {}
+        e_wl = ((entry_n.get("props") or {}).get("frontend_intel") or {}).get("auth_profile", {}).get("whitelist_paths") or []
+        signals = [f"rel={rel}", f"ev={e.get('evidence_ref') or 'correlate'}"]
+        score = 72
+        if ClueType.AUTH_FIELD_HINT.value in e_clues:
+            score += 10
+            signals.append("c_side_auth_role_fields")
+        if ClueType.B_SIDE_KEYWORD.value in e_clues:
+            score += 8
+            signals.append("c_side_js_b_routes")
+        if t_props.get("b_side_feature_tags"):
+            score += 10
+            signals.append(f"b_side_features={','.join(list(t_props['b_side_feature_tags'])[:4])}")
+        if e_wl:
+            score += 6
+            signals.append(f"whitelist_paths={len(e_wl)}")
+        score = min(100, score)
+        _add_path({
+            "id": f"ap:c_to_b_vertical_bridge:{entry_n['id'][:8]}:{target_n['id'][:8]}",
+            "pattern": "c_to_b_vertical_bridge",
+            "title": "C 端用户面串联 B 端高危管理面",
+            "severity": "critical" if score >= 85 else "high",
+            "score": score,
+            "confidence": int(e.get("confidence") or 75),
+            "entry": _node_brief(entry_n),
+            "target": _node_brief(target_n),
+            "hops": [
+                {"rel": rel, "from": entry_n["canonical_key"], "to": target_n["canonical_key"], "evidence": str(e.get("evidence_ref") or rel)},
+            ],
+            "signals": signals,
+            "next_step": f"核查 {entry_n['canonical_key']} 登录凭据在 {target_n['canonical_key']} 接口层的角色权限校验（垂直越权与批量/导出/配置功能）。",
+        })
+
+    # Single-node C-side rich white-box vertical bridge clue (when B-side host isn't separately linked yet)
+    for sid, sn in usable_svcs.items():
+        if sid in cb_pair_added:
+            continue
+        clues_s = svc_clue_types.get(sid, set())
+        fi = (sn.get("props") or {}).get("frontend_intel") or {}
+        wl = (fi.get("auth_profile") or {}).get("whitelist_paths") or []
+        has_role = ClueType.AUTH_FIELD_HINT.value in clues_s
+        has_bkw = ClueType.B_SIDE_KEYWORD.value in clues_s
+        if has_role and (has_bkw or wl):
+            signals = ["c_side_auth_role_fields"]
+            if has_bkw:
+                signals.append("js_admin_route_residue")
+            if wl:
+                signals.append(f"whitelist_paths={len(wl)}")
+            score = 68 + (8 if has_bkw else 0) + (8 if wl else 0)
+            _add_path({
+                "id": f"ap:c_to_b_vertical_bridge:{sid[:8]}:{sid[:8]}",
+                "pattern": "c_to_b_vertical_bridge",
+                "title": "前端白盒暴露角色模型与后台/免鉴权线索",
+                "severity": "high",
+                "score": min(100, score),
+                "confidence": 72,
+                "entry": _node_brief(sn),
+                "target": _node_brief(sn),
+                "hops": [
+                    {"rel": "frontend_whitebox", "from": sn["canonical_key"], "to": sn["canonical_key"], "evidence": ",".join(signals)},
+                ],
+                "signals": signals,
+                "next_step": f"检查 {sn['canonical_key']} 前端残留管理路由与免鉴权白名单路径，确认后端 API 是否存在缺失角色校验。",
+            })
+
+    paths = list(raw_paths.values())
+    paths.sort(key=lambda x: (-int(x["score"]), -int(x["confidence"]), x["pattern"], x["entry"]["url"], x["target"]["url"]))
+    return paths[: max(1, int(limit))]
 
 
 def compute_seed_fanout(store: SQLiteAssetStore, project: str, seed_ids: list[str]) -> dict[str, dict[str, int]]:

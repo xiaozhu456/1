@@ -249,6 +249,32 @@ def get_graph(
     return get_store().get_subgraph(pid, center_node_id=center, hops=hops, rels=rel_list, limit=limit)
 
 
+@router.get("/api/v1/projects/{pid}/attack-paths")
+def list_attack_paths(
+    pid: str,
+    pattern: str | None = None,
+    limit: int = Query(40, ge=1, le=100),
+    _user: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    from ...correlate import synthesize_attack_paths
+
+    store = get_store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    all_paths = synthesize_attack_paths(store, pid, limit=200)
+    by_pattern: dict[str, int] = {}
+    for p in all_paths:
+        pat = str(p.get("pattern") or "")
+        by_pattern[pat] = by_pattern.get(pat, 0) + 1
+    filtered = [p for p in all_paths if p.get("pattern") == pattern] if pattern else all_paths
+    return {
+        "project_id": pid,
+        "total": len(all_paths),
+        "by_pattern": by_pattern,
+        "items": filtered[:limit],
+    }
+
+
 # ---- Changes & Overlaps ----
 @router.get("/api/v1/projects/{pid}/changes")
 def list_changes(

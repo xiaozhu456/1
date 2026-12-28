@@ -18,6 +18,7 @@ def ai_triage_task(
     run_id: str | None = None,
 ) -> dict[str, Any]:
     """Generate structured AI (or offline heuristic fallback) triage briefs for top representative services."""
+    from ..correlate import synthesize_attack_paths
     from ..export import build_service_context_pack
     from ..plugins.ai_triage import analyze_node_with_llm
 
@@ -82,6 +83,17 @@ def ai_triage_task(
         llm_base = str(cfg_j.get("api_base") or cfg_j.get("base_url") or "https://api.openai.com/v1").strip()
         llm_model = str(cfg_j.get("model") or "gpt-4o-mini").strip()
 
+    svc_attack_paths: dict[str, list[dict[str, Any]]] = {}
+    try:
+        for ap in synthesize_attack_paths(store, project_id, limit=60):
+            eid = ap["entry"]["id"]
+            tid = ap["target"]["id"]
+            svc_attack_paths.setdefault(eid, []).append(ap)
+            if tid != eid:
+                svc_attack_paths.setdefault(tid, []).append(ap)
+    except Exception:
+        pass
+
     analyzed = 0
     modes: dict[str, int] = {}
     try:
@@ -92,6 +104,7 @@ def ai_triage_task(
                 c_b_peers=cb_peers.get(n["id"]),
                 env_peers=env_peers.get(n["id"]),
                 owner_peers=owner_peers.get(n["id"]),
+                attack_paths=svc_attack_paths.get(n["id"]),
             )
             brief = analyze_node_with_llm(n["canonical_key"], ctx, api_base=llm_base, api_key=llm_key, model=llm_model)
             store.upsert_node(project_id, NodeKind.SERVICE, n["canonical_key"], props_patch={"ai_analysis": brief})

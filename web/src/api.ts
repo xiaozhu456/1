@@ -60,6 +60,7 @@ export const api = {
   listSubnets: (pid: string) => http.get(`/projects/${pid}/subnets`).then((r) => r.data),
 
   getGraph: (pid: string, params: Record<string, any>) => http.get(`/projects/${pid}/graph`, { params }).then((r) => r.data),
+  listAttackPaths: (pid: string, params?: Record<string, any>) => http.get(`/projects/${pid}/attack-paths`, { params }).then((r) => r.data),
 
   listChanges: (pid: string, params: Record<string, any>) => http.get(`/projects/${pid}/changes`, { params }).then((r) => r.data),
   ackChange: (cid: number) => http.post(`/changes/${cid}/ack`).then((r) => r.data),

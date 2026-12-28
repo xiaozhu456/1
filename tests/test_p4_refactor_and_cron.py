@@ -212,7 +212,7 @@ class P4ApiRouterParityTests(unittest.TestCase):
                         continue
                     router_pairs.append((m, path))
         self.assertEqual(len(router_pairs), len(set(router_pairs)), "duplicate (method, path) routes found")
-        self.assertEqual(len(router_pairs), 66)
+        self.assertEqual(len(router_pairs), 67)
 
         schema_paths = api_main.app.openapi().get("paths") or {}
         openapi_pairs: set[tuple[str, str]] = set()
@@ -231,6 +231,7 @@ class P4ApiRouterParityTests(unittest.TestCase):
             ("POST", "/api/v1/projects/{pid}/import/client-package"),
             ("GET", "/api/v1/projects/{pid}/scan-status"),
             ("GET", "/api/v1/projects/{pid}/nodes"),
+            ("GET", "/api/v1/projects/{pid}/attack-paths"),
             ("POST", "/api/v1/projects/{pid}/edge/promote"),
             ("GET", "/api/v1/sources/diagnostics"),
             ("POST", "/api/v1/projects/{pid}/ai-triage"),

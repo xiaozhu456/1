@@ -94,6 +94,30 @@ def export_csv(store: SQLiteAssetStore, project: str, out_path: str | Path) -> i
     return len(services)
 
 
+_WHITEBOX_ADMIN_ERR_KW = ("admin", "role", "permission", "forbidden", "super", "privilege", "管理员", "权限", "超级", "后台")
+
+
+def _summarize_frontend_whitebox(props: dict[str, Any]) -> dict[str, Any]:
+    fi = props.get("frontend_intel") if isinstance(props.get("frontend_intel"), dict) else {}
+    auth_prof = fi.get("auth_profile") if isinstance(fi.get("auth_profile"), dict) else {}
+    err_dict = [e for e in (fi.get("error_code_dict") or []) if isinstance(e, dict)]
+    admin_errs = [
+        e for e in err_dict
+        if any(kw in f"{e.get('code', '')} {e.get('msg', '')}".lower() for kw in _WHITEBOX_ADMIN_ERR_KW)
+    ]
+    return {
+        "whitelist_paths": list(auth_prof.get("whitelist_paths") or [])[:15],
+        "token_storage": list(auth_prof.get("token_storage") or [])[:5],
+        "token_header": list(auth_prof.get("token_header") or [])[:5],
+        "env_config_map": dict(fi.get("env_config_map") or {}),
+        "error_code_count": len(err_dict),
+        "admin_error_codes": admin_errs[:10],
+        "callback_params": list(fi.get("callback_params") or [])[:15],
+        "sdk_count": len(fi.get("sdk_inventory") or []),
+        "is_microapp_entry": bool(props.get("is_microapp_entry", False)),
+    }
+
+
 def build_service_context_pack(
     node: dict[str, Any],
     *,
@@ -102,6 +126,7 @@ def build_service_context_pack(
     env_peers: list[str] | None = None,
     owner_peers: list[str] | None = None,
     recent_js_diff: dict[str, Any] | None = None,
+    attack_paths: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a structured Schema v2.0 context pack for AI triage and `loop_pentest`."""
     props = node.get("props") or {}
@@ -137,6 +162,7 @@ def build_service_context_pack(
         "proxy_profile": dict(props.get("proxy_profile") or {}),
         "customization_evidence": list(props.get("customization_evidence") or [])[:15],
         "frontend_intel": dict(props.get("frontend_intel") or {}),
+        "frontend_whitebox_summary": _summarize_frontend_whitebox(props),
         "frontend_routes": list(props.get("frontend_routes") or [])[:30],
         "sourcemap_first_party_sources": list(props.get("sourcemap_first_party_sources") or [])[:30],
         "sourcemap_comment_hints": list(props.get("sourcemap_comment_hints") or [])[:15],
@@ -155,6 +181,7 @@ def build_service_context_pack(
         "env_pair_peers": sorted(set(env_peers or []))[:10],
         "owner_match_peers": sorted(set(owner_peers or []))[:10],
         "recent_js_diff": dict(recent_js_diff or {}),
+        "attack_paths": list(attack_paths or [])[:10],
         "ai_analysis": dict(props.get("ai_analysis") or {}),
     }
 
@@ -193,6 +220,17 @@ def export_loop_samples(
             owner_peers.setdefault(src["id"], []).append(dst["canonical_key"])
             owner_peers.setdefault(dst["id"], []).append(src["canonical_key"])
 
+    from .correlate import synthesize_attack_paths
+
+    all_attack_paths = synthesize_attack_paths(store, project, limit=60)
+    svc_attack_paths: dict[str, list[dict[str, Any]]] = {}
+    for ap in all_attack_paths:
+        e_id = ap["entry"]["id"]
+        t_id = ap["target"]["id"]
+        svc_attack_paths.setdefault(e_id, []).append(ap)
+        if t_id != e_id:
+            svc_attack_paths.setdefault(t_id, []).append(ap)
+
     services = [n for n in all_nodes if n["kind"] == NodeKind.SERVICE.value]
     services.sort(key=lambda x: (-int(x.get("priority_score") or 0), x["canonical_key"]))
     samples: list[dict[str, Any]] = []
@@ -212,6 +250,7 @@ def export_loop_samples(
             c_b_peers=cb_peers.get(n["id"]),
             env_peers=env_peers.get(n["id"]),
             owner_peers=owner_peers.get(n["id"]),
+            attack_paths=svc_attack_paths.get(n["id"]),
         )
         samples.append(
             {

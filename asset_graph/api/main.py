@@ -35,6 +35,7 @@ from .routers.nodes import (
     get_graph,
     get_js_diff,
     get_node_detail,
+    list_attack_paths,
     list_changes,
     list_clusters,
     list_nodes,

@@ -207,6 +207,13 @@ export const B_FEATURE_LABEL: Record<string, string> = {
   system_config: '系统配置/密钥',
 }
 
+export const ATTACK_PATH_PATTERN_LABEL: Record<string, string> = {
+  legacy_cohosted_core: '边缘同机打核心',
+  nonprod_mirrors_prod: '测试镜像生产',
+  family_auth_outlier: '同族鉴权离群',
+  c_to_b_vertical_bridge: 'C端串B端越权',
+}
+
 export const PLUGIN_LABEL: Record<string, string> = {
   file_import: '文本/URL/HAR 导入',
   portscan_import: '端口扫描结果导入',
@@ -268,6 +275,28 @@ export function formatPriorityReason(reason: string): { text: string; positive: 
       return { text: `多版本接口并存(${arg || ''}) +15`, positive: true }
     case 'sourcemap_declared':
       return { text: '声明 SourceMap +15', positive: true }
+    case 'frontend_auth_whitelist':
+      return { text: `前端免鉴权白名单(${(arg || '').replace('n=', '')}个) +12`, positive: true }
+    case 'frontend_env_config':
+      return { text: `前端暴露多环境地址(${(arg || '').replace('n=', '')}个) +10`, positive: true }
+    case 'frontend_error_dict':
+      return { text: `前端错误码字典(${(arg || '').replace('n=', '')}条) +8`, positive: true }
+    case 'frontend_role_cb_hint':
+      return { text: '前端权限字段+后台线索 +10', positive: true }
+    case 'microapp_surface':
+      return { text: '微前端子应用入口 +8', positive: true }
+    case 'frontend_callback_surface':
+      return { text: `第三方回调参数面(${(arg || '').replace('n=', '')}个) +6`, positive: true }
+    case 'cors_risk':
+      return { text: `CORS 凭据反射风险 +15`, positive: true }
+    case 'js_secret_hints':
+      return { text: `JS 凭据线索(${arg || ''}) +20`, positive: true }
+    case 'verified_origin':
+      return { text: `已直连确认源站(${arg || ''}) +20`, positive: true }
+    case 'ai_triage_boost':
+      return { text: `AI 研判调权(${arg || ''})`, positive: !(arg || '').startsWith('-') }
+    case 'tarpit_suspected':
+      return { text: '疑似 Tarpit 伪开放 -40', positive: false }
     case 'c_to_b_linked':
       return { text: '存在前后台关联线索 +15', positive: true }
     case 'auth_inconsistency_outlier':
