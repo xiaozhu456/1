@@ -42,6 +42,7 @@ from .models import (
     normalize_domain,
     normalize_ip,
     normalize_service_url,
+    safe_urlsplit,
 )
 from .rules import SignatureRuleEngine
 
@@ -469,10 +470,10 @@ def fetch_http_pinned(
 ) -> HttpResponseData:
     cfg: ScopeConfig = guard.config
     service_key, host, port, pq = normalize_service_url(url)
-    parts = urlsplit(url if "://" in url else f"https://{url}")
-    scheme = (parts.scheme or "https").lower()
-    if not service_key:
+    parts = safe_urlsplit(url if "://" in url else f"https://{url}")
+    if not service_key or parts is None:
         return HttpResponseData(url=url, method=method, pinned_ip="", status=None, error_kind="invalid_url")
+    scheme = (parts.scheme or "https").lower()
 
     ips = resolve_host_ips(host, resolver=resolver)
     if not ips:

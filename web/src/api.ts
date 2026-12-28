@@ -44,6 +44,8 @@ export const api = {
   listNodes: (pid: string, params: Record<string, any>) => http.get(`/projects/${pid}/nodes`, { params }).then((r) => r.data),
   getNode: (nid: string) => http.get(`/nodes/${nid}`).then((r) => r.data),
   patchNode: (nid: string, patch: any) => http.patch(`/nodes/${nid}`, patch).then((r) => r.data),
+  submitVerificationFeedback: (nid: string, payload: { verdict: 'confirmed_vuln' | 'false_positive' | 'needs_recheck'; vuln_class?: string; evidence_ref?: string; source?: string; note?: string }) =>
+    http.post(`/nodes/${nid}/verification-feedback`, payload).then((r) => r.data),
   promoteEdgeNodes: (pid: string, node_ids: string[], run_scan = true) => http.post(`/projects/${pid}/edge/promote`, { node_ids, run_scan }).then((r) => r.data),
   triggerOriginVerify: (pid: string, domain?: string) => http.post(`/projects/${pid}/origin/verify`, null, { params: domain ? { domain } : undefined }).then((r) => r.data),
   listPivotCandidates: (pid: string, limit = 12) => http.get(`/projects/${pid}/pivot/candidates`, { params: { limit } }).then((r) => r.data),
@@ -79,6 +81,7 @@ export const api = {
 
   listSources: () => http.get('/sources').then((r) => r.data),
   getSourcesDiagnostics: () => http.get('/sources/diagnostics').then((r) => r.data),
+  getSystemMetrics: () => http.get('/system/metrics').then((r) => r.data),
   updateSource: (plugin_key: string, patch: any) => http.put(`/sources/${plugin_key}`, patch).then((r) => r.data),
   testWebhook: () => http.post('/sources/webhook_generic/test').then((r) => r.data),
 

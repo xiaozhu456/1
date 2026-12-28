@@ -633,6 +633,17 @@ def build_correlations_and_scores(
             score -= 40
             reasons.append("tarpit_suspected")
 
+        vfb_list = [x for x in (props.get("verification_feedback") or []) if isinstance(x, dict)]
+        if vfb_list:
+            latest_verdict = str(vfb_list[-1].get("verdict") or "")
+            if latest_verdict == "confirmed_vuln":
+                v_cls = str(vfb_list[-1].get("vuln_class") or "").strip()
+                score += 20
+                reasons.append(f"verification_confirmed_vuln({v_cls})" if v_cls else "verification_confirmed_vuln")
+            elif latest_verdict == "false_positive":
+                score -= 25
+                reasons.append("verification_false_positive")
+
         ep_count = len(service_endpoints.get(nid, []))
         if ep_count >= 5:
             score += 20

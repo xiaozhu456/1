@@ -17,7 +17,7 @@ services:
       - -c
       - work_mem=4MB
       - -c
-      - max_connections=50
+      - max_connections=80
       - -c
       - random_page_cost=1.1
     volumes:
@@ -97,7 +97,7 @@ services:
     dns:
       - 192.168.8.134
       - 192.168.8.2
-    command: ["celery", "-A", "asset_graph.worker:celery_app", "worker", "-Q", "io_probe,passive_api", "-P", "threads", "-c", "16", "--loglevel=info"]
+    command: ["celery", "-A", "asset_graph.worker:celery_app", "worker", "-Q", "io_probe,passive_api", "-P", "threads", "-c", "8", "--loglevel=info"]
     volumes:
       - /var/lib/asset-graph/raw:/data/raw
       - /var/lib/asset-graph/exports:/data/exports

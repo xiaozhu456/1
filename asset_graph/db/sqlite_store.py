@@ -343,6 +343,12 @@ class SQLiteAssetStore:
             ).fetchone()
             return row is not None
 
+    def list_blacklist(self, project_id: str | None = None) -> list[dict[str, Any]]:
+        _ = project_id
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM fingerprint_blacklist ORDER BY id DESC").fetchall()
+            return [dict(r) for r in rows]
+
     def save_raw_blob(
         self,
         payload: bytes,
@@ -673,6 +679,72 @@ class SQLiteAssetStore:
         with self._lock:
             row = self._conn.execute("SELECT * FROM nodes WHERE id=?", (node_id,)).fetchone()
             return self._decode_node(row) if row else None
+
+    def list_rescan_candidates(
+        self,
+        project: str,
+        *,
+        mode: str = "incremental",
+        allow_private_ips: bool = False,
+        now: datetime | None = None,
+        grace_minutes: int = 30,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+        """SQL-pushed selection of due in-scope service/domain nodes for rescan (mirrors PGAssetStore)."""
+        ref = now if now is not None else datetime.now(timezone.utc)
+        if ref.tzinfo is None:
+            ref = ref.replace(tzinfo=timezone.utc)
+        cutoff_dt = ref + timedelta(minutes=max(0, int(grace_minutes)))
+        is_incremental = str(mode or "incremental").lower() == "incremental"
+
+        with self._lock:
+            sup_row = self._conn.execute(
+                "SELECT COUNT(*) AS c FROM nodes WHERE project=? AND is_inferred=0 AND (scope_status!=? OR lifecycle=?)",
+                (project, ScopeStatus.IN_SCOPE.value, NodeLifecycle.SUPPRESSED.value),
+            ).fetchone()
+            suppressed_or_oob = int(sup_row["c"]) if sup_row else 0
+            rows = self._conn.execute(
+                "SELECT * FROM nodes WHERE project=? AND is_inferred=0 AND scope_status=? AND lifecycle!=? "
+                "AND kind IN (?, ?) AND canonical_key NOT LIKE 'udp://%' "
+                "ORDER BY priority_score DESC, canonical_key ASC",
+                (project, ScopeStatus.IN_SCOPE.value, NodeLifecycle.SUPPRESSED.value, NodeKind.SERVICE.value, NodeKind.DOMAIN.value),
+            ).fetchall()
+
+        services: list[dict[str, Any]] = []
+        domains: list[dict[str, Any]] = []
+        skipped_blocked = 0
+        skipped_backoff = 0
+        for r in rows:
+            d = self._decode_node(r)
+            if is_incremental:
+                if (
+                    d["kind"] == NodeKind.SERVICE.value
+                    and not allow_private_ips
+                    and str((d.get("props") or {}).get("error_reason") or "") == "blocked_scope"
+                ):
+                    skipped_blocked += 1
+                    continue
+                raw_next = str(d.get("next_probe_at") or "").strip()
+                if raw_next:
+                    try:
+                        ts = raw_next[:-1] + "+00:00" if raw_next.endswith("Z") else raw_next
+                        due = datetime.fromisoformat(ts)
+                        if due.tzinfo is None:
+                            due = due.replace(tzinfo=timezone.utc)
+                        if due > cutoff_dt:
+                            skipped_backoff += 1
+                            continue
+                    except ValueError:
+                        pass
+            if d["kind"] == NodeKind.SERVICE.value:
+                services.append(d)
+            elif d["kind"] == NodeKind.DOMAIN.value:
+                domains.append(d)
+
+        return services, domains, {
+            "backoff": skipped_backoff,
+            "blocked_scope": skipped_blocked,
+            "suppressed_or_oob": suppressed_or_oob,
+        }
 
     def record_probe_health(self, node_id: str, scan_run_id: str, project: str, *, reachable: bool) -> str:
         """Apply stale(2 failures) -> gone(5 failures) -> resurfaced state transitions + adaptive next_probe_at."""

@@ -8,11 +8,11 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ...models import NodeKind, ScopeStatus, normalize_domain, normalize_ip
+from ...models import NodeKind, ScopeStatus, TriageStatus, normalize_domain, normalize_ip, utc_now_iso
 from ...worker import multi_mapping_task, pivot_mapping_task, run_scan_task
 from ..auth import require_admin
 from ..deps import get_store
-from ..schemas import ClusterMergeReq, ClusterSplitReq, EdgePromoteReq, NodePatchReq, PivotReq
+from ..schemas import ClusterMergeReq, ClusterSplitReq, EdgePromoteReq, NodePatchReq, PivotReq, VerificationFeedbackReq
 
 router = APIRouter()
 
@@ -132,7 +132,77 @@ def get_node_detail(nid: str, _user: dict[str, Any] = Depends(require_admin)) ->
             auth_fields=auth_fields,
             b_keywords=b_keywords,
         )
+        props = n.get("props") or {}
+        fi = props.get("frontend_intel") if isinstance(props.get("frontend_intel"), dict) else {}
+        fi_auth = fi.get("auth_profile") if isinstance(fi.get("auth_profile"), dict) else {}
+        n["frontend_whitebox_summary"] = {
+            "whitelist_paths": list(fi_auth.get("whitelist_paths") or [])[:20],
+            "token_storage": list(fi_auth.get("token_storage") or [])[:10],
+            "token_header": list(fi_auth.get("token_header") or [])[:10],
+            "env_config_count": len(fi.get("env_config_map") or {}) if isinstance(fi.get("env_config_map"), dict) else 0,
+            "error_code_count": len(fi.get("error_code_dict") or []) if isinstance(fi.get("error_code_dict"), list) else 0,
+            "callback_params": list(fi.get("callback_params") or [])[:15],
+            "is_microapp_entry": bool(props.get("is_microapp_entry")),
+            "role_cb_hint": bool(auth_fields and (b_keywords or n.get("side_tag") == "c_side")),
+        }
     return n
+
+
+@router.post("/api/v1/nodes/{nid}/verification-feedback")
+def submit_verification_feedback(
+    nid: str,
+    req: VerificationFeedbackReq,
+    _user: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    """Bidirectional verification feedback loop (from loop_pentest or analyst) adjusting triage & priority weight."""
+    store = get_store()
+    n = store.get_node(nid)
+    if not n:
+        raise HTTPException(status_code=404, detail="node not found")
+
+    props = dict(n.get("props") or {})
+    history = [x for x in (props.get("verification_feedback") or []) if isinstance(x, dict)]
+    prev_verdict = str(history[-1].get("verdict") or "") if history else ""
+    entry = {
+        "verdict": req.verdict,
+        "vuln_class": req.vuln_class.strip()[:64],
+        "evidence_ref": req.evidence_ref.strip()[:256],
+        "source": req.source.strip()[:64] or "manual",
+        "note": req.note.strip()[:500],
+        "recorded_at": utc_now_iso(),
+    }
+    history.append(entry)
+    history = history[-20:]
+    store.upsert_node(
+        n["project_id"],
+        NodeKind(n["kind"]),
+        n["canonical_key"],
+        props_patch={"verification_feedback": history},
+    )
+
+    triage_map = {
+        "confirmed_vuln": TriageStatus.REPORTED,
+        "false_positive": TriageStatus.IGNORED,
+        "needs_recheck": TriageStatus.INVESTIGATING,
+    }
+    store.patch_node_user_fields(nid, triage_status=triage_map[req.verdict])
+
+    # Remove previous feedback score delta before applying the new verdict delta
+    prev_delta = 20 if prev_verdict == "confirmed_vuln" else (-25 if prev_verdict == "false_positive" else 0)
+    new_delta = 20 if req.verdict == "confirmed_vuln" else (-25 if req.verdict == "false_positive" else 0)
+    cur_score = int(n.get("priority_score") or 0)
+    new_score = max(0, min(120, cur_score - prev_delta + new_delta))
+    reasons = [
+        r for r in (n.get("priority_reasons") or [])
+        if not str(r).startswith(("verification_confirmed_vuln", "verification_false_positive"))
+    ]
+    if req.verdict == "confirmed_vuln":
+        reasons.append(f"verification_confirmed_vuln({entry['vuln_class']})" if entry["vuln_class"] else "verification_confirmed_vuln")
+    elif req.verdict == "false_positive":
+        reasons.append("verification_false_positive")
+    store.update_node_priority(nid, new_score, reasons)
+    updated = store.get_node(nid)
+    return updated or n
 
 
 @router.patch("/api/v1/nodes/{nid}")

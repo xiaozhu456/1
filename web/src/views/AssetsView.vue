@@ -184,6 +184,23 @@ async function saveTriage() {
   fetchNodes()
 }
 
+async function submitFeedback(verdict: 'confirmed_vuln' | 'false_positive' | 'needs_recheck') {
+  if (!detail.value) return
+  try {
+    const updated = await api.submitVerificationFeedback(detail.value.id, {
+      verdict,
+      source: 'ui_analyst',
+      note: editNote.value || '',
+    })
+    detail.value = { ...detail.value, ...updated }
+    editTriage.value = updated.triage_status || editTriage.value
+    ElMessage.success(verdict === 'confirmed_vuln' ? '已回写验证结论：有效漏洞 (+20)' : verdict === 'false_positive' ? '已回写验证结论：误报 (-25)' : '已标记需复测')
+    fetchNodes()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '提交验证反馈失败')
+  }
+}
+
 async function quickTriage(row: any, val: string) {
   await api.patchNode(row.id, { triage_status: val })
   row.triage_status = val
@@ -558,8 +575,24 @@ watch(drawerOpen, (open) => {
             </el-form-item>
             <el-form-item label="自定义标签"><el-input v-model="editTags" placeholder="多个标签用逗号分隔，例如：重点关注, 后台" /></el-form-item>
             <el-form-item label="排查备注"><el-input v-model="editNote" type="textarea" :rows="3" placeholder="记录你的分析结论或下一步计划" /></el-form-item>
-            <el-form-item><el-button type="primary" @click="saveTriage">保存研判记录</el-button></el-form-item>
+            <el-form-item>
+              <el-button type="primary" @click="saveTriage">保存研判记录</el-button>
+              <el-button v-if="detail.kind === 'service'" type="danger" plain @click="submitFeedback('confirmed_vuln')">验证确认漏洞 (+20)</el-button>
+              <el-button v-if="detail.kind === 'service'" type="info" plain @click="submitFeedback('false_positive')">标记误报 (-25)</el-button>
+            </el-form-item>
           </el-form>
+
+          <div v-if="(detail.props?.verification_feedback || []).length" style="margin-top:10px;padding:10px 12px;border-radius:8px;background:#f0fdf4;border:1px solid #bbf7d0;font-size:12px">
+            <div style="font-weight:600;color:#166534;margin-bottom:4px">验证闭环反馈记录（最新 {{ detail.props.verification_feedback.length }} 条）</div>
+            <div v-for="(fb, idx) in detail.props.verification_feedback.slice(-3).reverse()" :key="idx" style="margin-bottom:3px;color:#334155">
+              <el-tag size="small" :type="fb.verdict === 'confirmed_vuln' ? 'danger' : fb.verdict === 'false_positive' ? 'info' : 'warning'" style="margin-right:6px">
+                {{ fb.verdict === 'confirmed_vuln' ? '确认漏洞' : fb.verdict === 'false_positive' ? '确认误报' : '待复测' }}
+              </el-tag>
+              <span v-if="fb.vuln_class" class="mono" style="margin-right:6px">{{ fb.vuln_class }}</span>
+              <span>{{ fb.note || fb.evidence_ref || fb.source }}</span>
+              <span style="color:#94a3b8;margin-left:6px">{{ (fb.recorded_at || '').slice(0, 16) }}</span>
+            </div>
+          </div>
 
           <div v-if="(detail.props?.console_harvest_sources || []).length" style="margin-top:14px;padding:10px 12px;border-radius:8px;background:#fef3c7;border:1px solid #fcd34d;font-size:12px">
             <div style="font-weight:600;color:#92400e;margin-bottom:4px">管控台只读二次抽取清单（共 {{ detail.props?.console_harvest_count || 0 }} 条）</div>
@@ -632,6 +665,22 @@ watch(drawerOpen, (open) => {
         </el-tab-pane>
 
         <el-tab-pane label="前端反推与接口目录" name="frontend">
+          <div v-if="detail.frontend_whitebox_summary" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px">
+            <el-tag size="small" :type="(detail.frontend_whitebox_summary.whitelist_paths || []).length ? 'success' : 'info'">
+              白名单路径 {{ (detail.frontend_whitebox_summary.whitelist_paths || []).length }}
+            </el-tag>
+            <el-tag size="small" :type="detail.frontend_whitebox_summary.env_config_count ? 'warning' : 'info'">
+              多环境配置 {{ detail.frontend_whitebox_summary.env_config_count || 0 }}
+            </el-tag>
+            <el-tag size="small" :type="detail.frontend_whitebox_summary.error_code_count ? 'warning' : 'info'">
+              错误码字典 {{ detail.frontend_whitebox_summary.error_code_count || 0 }}
+            </el-tag>
+            <el-tag size="small" :type="(detail.frontend_whitebox_summary.callback_params || []).length ? 'primary' : 'info'">
+              回调参数 {{ (detail.frontend_whitebox_summary.callback_params || []).length }}
+            </el-tag>
+            <el-tag v-if="detail.frontend_whitebox_summary.is_microapp_entry" size="small" type="danger">微前端入口</el-tag>
+            <el-tag v-if="detail.frontend_whitebox_summary.role_cb_hint" size="small" type="danger">前端权限+后台线索</el-tag>
+          </div>
           <div v-if="(detail.props?.frontend_intel?.auth_profile?.whitelist_paths || []).length" style="margin-bottom:10px">
             <div style="font-weight:600;margin-bottom:4px">前端鉴权白名单路径（whitelist_paths）</div>
             <el-tag v-for="wp in detail.props.frontend_intel.auth_profile.whitelist_paths" :key="wp" size="small" type="success" class="mono" style="margin:2px">{{ wp }}</el-tag>
@@ -684,6 +733,30 @@ watch(drawerOpen, (open) => {
             </el-descriptions-item>
             <el-descriptions-item label="JWT 签发者 (Issuers)" :span="2">{{ (detail.props?.jwt_issuers || []).join(', ') || '-' }}</el-descriptions-item>
           </el-descriptions>
+
+          <div v-if="detail.c_to_b_checklist && ((detail.c_to_b_checklist.inferred_b_paths || []).length || (detail.c_to_b_checklist.candidate_b_hosts || []).length || (detail.c_to_b_checklist.review_checks || []).length)" style="margin-top:14px;padding:12px 14px;border-radius:8px;background:#fff7ed;border:1px solid #fed7aa">
+            <div style="font-weight:600;color:#9a3412;margin-bottom:8px">
+              C→B 垂直越权只读推导清单（v3.2）
+              <span v-if="(detail.c_to_b_checklist.entities || []).length" style="font-weight:400;font-size:12px;color:#c2410c;margin-left:6px">
+                提取实体：{{ detail.c_to_b_checklist.entities.join(', ') }}
+              </span>
+            </div>
+            <div v-if="(detail.c_to_b_checklist.inferred_b_paths || []).length" style="margin-bottom:8px">
+              <div style="font-size:12px;color:#7c2d12;margin-bottom:4px">候选 B 端管理路由（仅作人工核查参考）</div>
+              <el-tag v-for="p in detail.c_to_b_checklist.inferred_b_paths" :key="p" size="small" type="warning" class="mono" style="margin:2px">{{ p }}</el-tag>
+            </div>
+            <div v-if="(detail.c_to_b_checklist.candidate_b_hosts || []).length" style="margin-bottom:8px">
+              <div style="font-size:12px;color:#7c2d12;margin-bottom:4px">关联/候选后台主机</div>
+              <el-tag v-for="h in detail.c_to_b_checklist.candidate_b_hosts" :key="h" size="small" type="danger" class="mono" style="margin:2px">{{ h }}</el-tag>
+            </div>
+            <div v-if="(detail.c_to_b_checklist.role_fields || []).length || (detail.c_to_b_checklist.js_b_keywords || []).length" style="margin-bottom:8px;font-size:12px;color:#7c2d12">
+              <span v-if="(detail.c_to_b_checklist.role_fields || []).length"><strong>角色字段：</strong>{{ detail.c_to_b_checklist.role_fields.join(', ') }}　</span>
+              <span v-if="(detail.c_to_b_checklist.js_b_keywords || []).length"><strong>JS 后台关键词：</strong>{{ detail.c_to_b_checklist.js_b_keywords.join(', ') }}</span>
+            </div>
+            <ul v-if="(detail.c_to_b_checklist.review_checks || []).length" style="margin:4px 0 0 18px;padding:0;font-size:12px;color:#431407;line-height:1.6">
+              <li v-for="(chk, i) in detail.c_to_b_checklist.review_checks" :key="i">{{ chk }}</li>
+            </ul>
+          </div>
         </el-tab-pane>
 
         <el-tab-pane label="时间线 · JS 差异 · 1跳图" name="history">

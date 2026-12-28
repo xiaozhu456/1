@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -129,3 +129,11 @@ class PivotRunReq(BaseModel):
 class WebhookTestReq(BaseModel):
     webhook_url: str = ""
     project_name: str = "global"
+
+
+class VerificationFeedbackReq(BaseModel):
+    verdict: Literal["confirmed_vuln", "false_positive", "needs_recheck"]
+    vuln_class: str = ""
+    evidence_ref: str = ""
+    source: str = "manual"
+    note: str = ""

@@ -45,12 +45,19 @@ def run_scan_task(run_id: str, project_id: str, mode: str = "incremental") -> di
     existing_frontier = store.list_frontier(run_id)
     selection_summary: dict[str, int] | None = None
     if not existing_frontier:
-        nodes = store.list_nodes(project_id, include_inferred=False)
-        sel_svcs, sel_doms, skipped = select_rescan_frontier_nodes(
-            nodes,
-            mode=mode,
-            allow_private_ips=bool(cfg.allow_private_ips),
-        )
+        if hasattr(store, "list_rescan_candidates"):
+            sel_svcs, sel_doms, skipped = store.list_rescan_candidates(
+                project_id,
+                mode=mode,
+                allow_private_ips=bool(cfg.allow_private_ips),
+            )
+        else:
+            nodes = store.list_nodes(project_id, include_inferred=False)
+            sel_svcs, sel_doms, skipped = select_rescan_frontier_nodes(
+                nodes,
+                mode=mode,
+                allow_private_ips=bool(cfg.allow_private_ips),
+            )
         for n in sel_svcs:
             store.enqueue_frontier(project_id, run_id, "service", n["canonical_key"], depth=0, priority=10, source_ref="project_rescan", trigger_reason=f"{mode}_rescan")
         for n in sel_doms:

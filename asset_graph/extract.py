@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, urljoin, urlsplit
 import yaml
 
 from .guardrail import redact_secrets
-from .models import infer_env_tag, is_b_side_host, normalize_endpoint_key, normalize_js_url, normalize_service_url
+from .models import infer_env_tag, is_b_side_host, normalize_endpoint_key, normalize_js_url, normalize_service_url, safe_urlsplit
 
 _B_SIDE_KEYWORDS = ("/admin", "/manage", "/console", "/backend", "/ops/", "/boss/")
 _AUTH_FIELD_RE = re.compile(r"\b(?:isAdmin|userType|roleName|userRole|permissionList|permissions|role_id|authorities|scopes)\b")
@@ -445,7 +445,8 @@ def extract_js_clues(base_service_url: str, js_text: str, *, js_url: str = "") -
                     b_hits.add(host)
                 else:
                     third_party.add(host)
-            path_only = urlsplit(pq).path
+            sp_pq = safe_urlsplit(pq)
+            path_only = sp_pq.path if sp_pq is not None else pq.split("?", 1)[0]
             if path_only.endswith(".js"):
                 chunks.add(normalize_js_url(s))
             elif path_only.startswith(("/api/", "/v1/", "/v2/", "/v3/", "/v4/", "/admin/")):

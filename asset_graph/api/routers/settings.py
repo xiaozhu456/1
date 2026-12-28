@@ -214,3 +214,20 @@ def update_rules(req: RulesUpdateReq, _user: dict[str, Any] = Depends(require_ad
     RULES_PATH.parent.mkdir(parents=True, exist_ok=True)
     RULES_PATH.write_text(req.yaml_text, encoding="utf-8")
     return {"ok": True, "version": eng.version, "rules": len(eng.rules)}
+
+
+@router.get("/api/v1/system/metrics")
+def system_metrics(_user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    """Runtime observability metrics: DB totals, 24h run status counts, per-project backoff stats, and Celery queue depths."""
+    from ...tasks.common import get_redis
+
+    data = get_store().get_system_metrics()
+    queues: dict[str, int] = {}
+    try:
+        rc = get_redis()
+        for qname in ("io_probe", "passive_api", "cpu_parse", "notify"):
+            queues[qname] = int(rc.llen(qname))
+    except Exception:
+        queues = {}
+    data["celery_queues"] = queues
+    return data

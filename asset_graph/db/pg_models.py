@@ -289,7 +289,16 @@ _SESSION_FACTORY = None
 def get_engine():
     global _ENGINE
     if _ENGINE is None:
-        _ENGINE = create_engine(get_database_url(), pool_pre_ping=True, pool_size=8, max_overflow=8)
+        pool_size = max(2, int(os.environ.get("PG_POOL_SIZE", "4")))
+        max_overflow = max(2, int(os.environ.get("PG_MAX_OVERFLOW", "6")))
+        _ENGINE = create_engine(
+            get_database_url(),
+            pool_pre_ping=True,
+            pool_size=pool_size,
+            max_overflow=max_overflow,
+            pool_timeout=30,
+            pool_recycle=1800,
+        )
     return _ENGINE
 
 

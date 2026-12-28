@@ -297,6 +297,10 @@ export function formatPriorityReason(reason: string): { text: string; positive: 
       return { text: `AI 研判调权(${arg || ''})`, positive: !(arg || '').startsWith('-') }
     case 'tarpit_suspected':
       return { text: '疑似 Tarpit 伪开放 -40', positive: false }
+    case 'verification_confirmed_vuln':
+      return { text: `验证确认有效漏洞${arg ? `(${arg})` : ''} +20`, positive: true }
+    case 'verification_false_positive':
+      return { text: '验证确认误报 -25', positive: false }
     case 'c_to_b_linked':
       return { text: '存在前后台关联线索 +15', positive: true }
     case 'auth_inconsistency_outlier':

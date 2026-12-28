@@ -56,6 +56,7 @@ from .models import (
     normalize_ip,
     normalize_js_url,
     normalize_service_url,
+    safe_urlsplit,
     utc_now_iso,
 )
 from .probe import (
@@ -379,19 +380,23 @@ class AssetGraphRunner:
             if hasattr(signal, "SIGTERM"):
                 signal.signal(signal.SIGTERM, _handle_stop)
 
-        had_failures = False
+        had_core_failures = False
+        core_failures = 0
+        secondary_failures = 0
         failure_samples: list[str] = []
+        secondary_failure_samples: list[str] = []
         cancelled = False
         processed = 0
         workers = self.probe_concurrency if hasattr(self.store, "_session") else 1
+        _SECONDARY_KINDS = {"js_asset", "sourcemap"}
 
-        def _exec_item(item: dict[str, Any]) -> tuple[bool, str, str, int]:
+        def _exec_item(item: dict[str, Any]) -> tuple[bool, bool, str, str, int]:
             kind = item["target_kind"]
             key = item["target_key"]
             depth = int(item["depth"])
             if depth > self.config.max_depth:
                 self.store.mark_frontier(item["id"], FrontierStatus.SKIPPED_BUDGET, "max_depth exceeded")
-                return False, kind, key, depth
+                return False, False, kind, key, depth
             try:
                 if kind == "domain":
                     self._process_domain(run_id, key, depth)
@@ -402,13 +407,19 @@ class AssetGraphRunner:
                 elif kind == "sourcemap":
                     self._process_sourcemap(run_id, key, item["source_ref"])
                 self.store.mark_frontier(item["id"], FrontierStatus.DONE)
-                return False, kind, key, depth
+                return False, False, kind, key, depth
             except Exception as exc:
                 self.store.mark_frontier(item["id"], FrontierStatus.FAILED_PERMANENT, str(exc))
+                is_secondary = kind in _SECONDARY_KINDS
+                sample = f"{kind}:{key}:{type(exc).__name__}:{str(exc)[:80]}"
                 with self._state_lock:
-                    if len(failure_samples) < 5:
-                        failure_samples.append(f"{kind}:{key}:{type(exc).__name__}:{str(exc)[:80]}")
-                return True, kind, key, depth
+                    if is_secondary:
+                        if len(secondary_failure_samples) < 5:
+                            secondary_failure_samples.append(sample)
+                    else:
+                        if len(failure_samples) < 5:
+                            failure_samples.append(sample)
+                return True, is_secondary, kind, key, depth
 
         def _emit_progress(kind: str, key: str, depth: int) -> None:
             if self._on_progress is not None:
@@ -436,12 +447,16 @@ class AssetGraphRunner:
                     if item is None:
                         break
                     processed += 1
-                    failed, kind, key, depth = _exec_item(item)
+                    failed, is_secondary, kind, key, depth = _exec_item(item)
                     if failed:
-                        had_failures = True
+                        if is_secondary:
+                            secondary_failures += 1
+                        else:
+                            core_failures += 1
+                            had_core_failures = True
                     _emit_progress(kind, key, depth)
             else:
-                in_flight: set[Future[tuple[bool, str, str, int]]] = set()
+                in_flight: set[Future[tuple[bool, bool, str, str, int]]] = set()
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     while True:
                         if self.stop_event.is_set() or self.guard.is_paused:
@@ -461,24 +476,34 @@ class AssetGraphRunner:
                         for fut in done:
                             processed += 1
                             try:
-                                failed, kind, key, depth = fut.result()
+                                failed, is_secondary, kind, key, depth = fut.result()
                             except Exception:
-                                had_failures = True
+                                core_failures += 1
+                                had_core_failures = True
                                 continue
                             if failed:
-                                had_failures = True
+                                if is_secondary:
+                                    secondary_failures += 1
+                                else:
+                                    core_failures += 1
+                                    had_core_failures = True
                             _emit_progress(kind, key, depth)
                     if in_flight:
                         done, _ = wait(in_flight, timeout=15.0)
                         for fut in done:
                             processed += 1
                             try:
-                                failed, kind, key, depth = fut.result()
+                                failed, is_secondary, kind, key, depth = fut.result()
                                 if failed:
-                                    had_failures = True
+                                    if is_secondary:
+                                        secondary_failures += 1
+                                    else:
+                                        core_failures += 1
+                                        had_core_failures = True
                                 _emit_progress(kind, key, depth)
                             except Exception:
-                                had_failures = True
+                                core_failures += 1
+                                had_core_failures = True
         finally:
             if is_main:
                 signal.signal(signal.SIGINT, prev_sigint)
@@ -490,13 +515,17 @@ class AssetGraphRunner:
         corr_stats = build_correlations_and_scores(self.store, project, run_id=run_id, seed_keys=self._seed_keys)
         seed_fanout = compute_seed_fanout(self.store, project, self._seed_ids)
 
-        stats = {
+        stats: dict[str, Any] = {
             "processed_frontier": processed,
             "requests_used": self.guard.total_requests_used,
+            "core_failures": core_failures,
+            "secondary_failures": secondary_failures,
             **cluster_stats,
             **corr_stats,
         }
-        final_status = ScanStatus.CANCELLED if cancelled else (ScanStatus.PARTIAL_FAILED if had_failures else ScanStatus.COMPLETED)
+        if secondary_failure_samples:
+            stats["secondary_failure_samples"] = secondary_failure_samples
+        final_status = ScanStatus.CANCELLED if cancelled else (ScanStatus.PARTIAL_FAILED if had_core_failures else ScanStatus.COMPLETED)
         err_summary = "; ".join(failure_samples[:5]) if final_status == ScanStatus.PARTIAL_FAILED else ""
         if final_status == ScanStatus.PARTIAL_FAILED and not err_summary:
             err_summary = "one or more frontier items failed without exception details"
@@ -1227,8 +1256,11 @@ class AssetGraphRunner:
                 {"js_url": js_url, "sourcemap_ref": clues.sourcemap_ref},
             )
             if self.config.parse_sourcemap_meta and not clues.sourcemap_ref.startswith("data:"):
-                cand_sm = urljoin(js_url, clues.sourcemap_ref)
-                if self.guard.classify_url(cand_sm) == ScopeStatus.IN_SCOPE:
+                try:
+                    cand_sm = urljoin(js_url, clues.sourcemap_ref)
+                except ValueError:
+                    cand_sm = ""
+                if cand_sm and self.guard.classify_url(cand_sm) == ScopeStatus.IN_SCOPE:
                     sm_resp = fetch_http_pinned(cand_sm, guard=self.guard, max_bytes=self.config.max_js_bytes, resolver=self.resolver)
                     if sm_resp.error_kind == "ok" and sm_resp.status == 200 and sm_resp.body:
                         sm_intel = parse_sourcemap_intel(decode_body(sm_resp.body, sm_resp.content_type), svc_key)
@@ -1718,4 +1750,5 @@ def _merge_frontend_intel(old: Any, new: dict[str, Any]) -> dict[str, Any]:
 
 
 def urlsplit_host(url: str) -> str:
-    return (urlsplit(url).hostname or "").lower()
+    sp = safe_urlsplit(url)
+    return (sp.hostname or "").lower() if sp is not None else ""

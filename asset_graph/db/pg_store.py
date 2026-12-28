@@ -1116,6 +1116,139 @@ class PGAssetStore:
             rows = s.execute(q.order_by(Node.priority_score.desc(), Node.canonical_key.asc()).limit(limit).offset(offset)).scalars().all()
             return [_node_dict(n) for n in rows], total
 
+    def list_rescan_candidates(
+        self,
+        project: str,
+        *,
+        mode: str = "incremental",
+        allow_private_ips: bool = False,
+        now: datetime | None = None,
+        grace_minutes: int = 30,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+        """SQL-pushed selection of due in-scope service/domain nodes for rescan without loading the entire graph."""
+        from sqlalchemy import or_
+
+        ref = now if now is not None else datetime.now(timezone.utc)
+        if ref.tzinfo is None:
+            ref = ref.replace(tzinfo=timezone.utc)
+        cutoff = ref + timedelta(minutes=max(0, int(grace_minutes)))
+        is_incremental = str(mode or "incremental").lower() == "incremental"
+
+        with self._session() as s:
+            pid = self._pid(s, project)
+            base_q = select(Node).where(
+                Node.project_id == pid,
+                Node.is_inferred.is_(False),
+                Node.in_scope.is_(True),
+                Node.lifecycle != NodeLifecycle.SUPPRESSED.value,
+                Node.kind.in_((NodeKind.SERVICE.value, NodeKind.DOMAIN.value)),
+                ~Node.canonical_key.like("udp://%"),
+            )
+            suppressed_or_oob = int(
+                s.execute(
+                    select(func.count(Node.id)).where(
+                        Node.project_id == pid,
+                        Node.is_inferred.is_(False),
+                        or_(Node.in_scope.is_(False), Node.lifecycle == NodeLifecycle.SUPPRESSED.value),
+                    )
+                ).scalar_one()
+            )
+            skipped_blocked = 0
+            skipped_backoff = 0
+            q = base_q
+            if is_incremental:
+                if not allow_private_ips:
+                    blocked_cond = (Node.kind == NodeKind.SERVICE.value) & (
+                        func.coalesce(Node.props["error_reason"].astext, "") == "blocked_scope"
+                    )
+                    skipped_blocked = int(
+                        s.execute(select(func.count()).select_from(base_q.where(blocked_cond).subquery())).scalar_one()
+                    )
+                    q = q.where(~blocked_cond)
+                backoff_cond = Node.next_probe_at.is_not(None) & (Node.next_probe_at > cutoff)
+                skipped_backoff = int(
+                    s.execute(select(func.count()).select_from(q.where(backoff_cond).subquery())).scalar_one()
+                )
+                q = q.where(or_(Node.next_probe_at.is_(None), Node.next_probe_at <= cutoff))
+
+            rows = s.execute(q.order_by(Node.priority_score.desc(), Node.canonical_key.asc())).scalars().all()
+            services: list[dict[str, Any]] = []
+            domains: list[dict[str, Any]] = []
+            for n in rows:
+                d = _node_dict(n)
+                if n.kind == NodeKind.SERVICE.value:
+                    services.append(d)
+                elif n.kind == NodeKind.DOMAIN.value:
+                    domains.append(d)
+            return services, domains, {
+                "backoff": skipped_backoff,
+                "blocked_scope": skipped_blocked,
+                "suppressed_or_oob": suppressed_or_oob,
+            }
+
+    def get_system_metrics(self) -> dict[str, Any]:
+        """Lightweight SQL-aggregated operational observability metrics across all projects."""
+        now_dt = datetime.now(timezone.utc)
+        since_24h = now_dt - timedelta(hours=24)
+        with self._session() as s:
+            projs = s.execute(select(Project).order_by(Project.created_at.desc())).scalars().all()
+            total_nodes = int(s.execute(select(func.count(Node.id))).scalar_one())
+            total_edges = int(s.execute(select(func.count(Edge.id))).scalar_one())
+            run_rows = s.execute(
+                select(ScanRun.status, func.count(ScanRun.id))
+                .where(ScanRun.created_at >= since_24h)
+                .group_by(ScanRun.status)
+            ).all()
+            runs_24h = {str(st): int(cnt) for st, cnt in run_rows}
+            per_project: list[dict[str, Any]] = []
+            for p in projs:
+                svc_active = int(
+                    s.execute(
+                        select(func.count(Node.id)).where(
+                            Node.project_id == p.id,
+                            Node.kind == NodeKind.SERVICE.value,
+                            Node.in_scope.is_(True),
+                            Node.lifecycle != NodeLifecycle.SUPPRESSED.value,
+                        )
+                    ).scalar_one()
+                )
+                svc_suppressed = int(
+                    s.execute(
+                        select(func.count(Node.id)).where(
+                            Node.project_id == p.id,
+                            Node.kind == NodeKind.SERVICE.value,
+                            Node.lifecycle == NodeLifecycle.SUPPRESSED.value,
+                        )
+                    ).scalar_one()
+                )
+                backed_off = int(
+                    s.execute(
+                        select(func.count(Node.id)).where(
+                            Node.project_id == p.id,
+                            Node.in_scope.is_(True),
+                            Node.lifecycle != NodeLifecycle.SUPPRESSED.value,
+                            Node.kind.in_((NodeKind.SERVICE.value, NodeKind.DOMAIN.value)),
+                            Node.next_probe_at.is_not(None),
+                            Node.next_probe_at > now_dt,
+                        )
+                    ).scalar_one()
+                )
+                per_project.append({
+                    "project_id": str(p.id),
+                    "name": p.name,
+                    "active_services": svc_active,
+                    "suppressed_services": svc_suppressed,
+                    "backed_off_nodes": backed_off,
+                })
+            return {
+                "timestamp": _iso(now_dt),
+                "projects_total": len(projs),
+                "nodes_total": total_nodes,
+                "edges_total": total_edges,
+                "runs_24h_by_status": runs_24h,
+                "projects": per_project,
+            }
+
     def record_probe_health(self, node_id: str, scan_run_id: str, project: str, *, reachable: bool) -> str:
         now_dt = datetime.now(timezone.utc)
         with self._session() as s:

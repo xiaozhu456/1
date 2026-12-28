@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import SplitResult, parse_qsl, urlsplit
 
 
 def utc_now_iso() -> str:
@@ -316,6 +316,22 @@ def normalize_ip(raw: str) -> str:
         return ""
 
 
+def safe_urlsplit(raw: str) -> SplitResult | None:
+    """Safely split a URL string, returning None instead of raising ValueError on malformed IPv6 brackets."""
+    try:
+        return urlsplit(raw)
+    except ValueError:
+        return None
+
+
+def safe_url_port(parts: SplitResult) -> int | None:
+    """Safely read port from a SplitResult, returning None on invalid or out-of-range ports."""
+    try:
+        return parts.port
+    except ValueError:
+        return None
+
+
 def normalize_service_url(raw: str, default_scheme: str = "https") -> tuple[str, str, int, str]:
     """Normalize a service URL into `(service_key, host, port, path_and_query)`.
 
@@ -327,20 +343,23 @@ def normalize_service_url(raw: str, default_scheme: str = "https") -> tuple[str,
         return "", "", 0, ""
     if "://" not in text:
         text = f"{default_scheme}://{text}"
-    parts = urlsplit(text)
+    parts = safe_urlsplit(text)
+    if parts is None:
+        return "", "", 0, ""
     scheme = (parts.scheme or default_scheme).lower()
     raw_host = parts.hostname or ""
     ip_norm = normalize_ip(raw_host)
     host = ip_norm if ip_norm else normalize_domain(raw_host)
     if not host:
         return "", "", 0, ""
+    parsed_port = safe_url_port(parts)
     if scheme in ("tcp", "udp"):
-        port = parts.port or 0
+        port = parsed_port or 0
         if port <= 0:
             return "", "", 0, ""
         host_fmt = f"[{host}]" if ":" in host else host
         return f"{scheme}://{host_fmt}:{port}", host, port, "/"
-    port = parts.port or (443 if scheme == "https" else 80)
+    port = parsed_port or (443 if scheme == "https" else 80)
     host_fmt = f"[{host}]" if ":" in host else host
     default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
     service_key = f"{scheme}://{host_fmt}" if default_port else f"{scheme}://{host_fmt}:{port}"
@@ -370,7 +389,11 @@ def normalize_path_template(raw_path: str) -> str:
 
 def normalize_endpoint_key(service_key: str, path_or_url: str, method: str = "ANY") -> tuple[str, str, list[str]]:
     """Build canonical endpoint key keeping parameter NAMES only (never values)."""
-    parts = urlsplit(path_or_url)
+    parts = safe_urlsplit(path_or_url)
+    if parts is None:
+        raw_path = path_or_url.split("?", 1)[0]
+        path_tmpl = normalize_path_template(raw_path or "/")
+        return f"{service_key} {method.upper()} {path_tmpl}", path_tmpl, []
     path_tmpl = normalize_path_template(parts.path or "/")
     param_names = sorted({k.strip() for k, _ in parse_qsl(parts.query, keep_blank_values=True) if k.strip()})
     query_part = ("?" + "&".join(param_names)) if param_names else ""
@@ -383,7 +406,9 @@ def normalize_js_url(raw_url: str) -> str:
     service_key, _, _, pq = normalize_service_url(raw_url)
     if not service_key:
         return ""
-    parts = urlsplit(pq)
+    parts = safe_urlsplit(pq)
+    if parts is None:
+        return f"{service_key}{pq.split('?', 1)[0]}"
     kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in _CACHEBUST_PARAMS]
     kept.sort()
     query = "&".join(f"{k}={v}" if v else k for k, v in kept)

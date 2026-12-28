@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Callable
 from urllib.parse import urlsplit
 
-from .models import ScopeConfig, ScopeStatus, normalize_domain, normalize_ip
+from .models import ScopeConfig, ScopeStatus, normalize_domain, normalize_ip, safe_url_port, safe_urlsplit
 
 # Permanently blocked regardless of allow_private_ips (cloud metadata endpoints).
 _PERMANENT_BLOCK_NETS = (
@@ -250,12 +250,15 @@ class AssetScopeGuard:
         return True
 
     def classify_url(self, url: str) -> ScopeStatus:
-        parts = urlsplit(url if "://" in url else f"https://{url}")
+        parts = safe_urlsplit(url if "://" in url else f"https://{url}")
+        if parts is None:
+            return ScopeStatus.DENIED
         scheme = (parts.scheme or "").lower()
         if scheme not in {s.lower() for s in self.config.allowed_schemes}:
             return ScopeStatus.DENIED
         host = parts.hostname or ""
-        port = parts.port or (443 if scheme == "https" else 80)
+        parsed_port = safe_url_port(parts)
+        port = parsed_port or (443 if scheme == "https" else 80)
         status = self.classify_host(host)
         if status != ScopeStatus.IN_SCOPE:
             return status
@@ -277,7 +280,9 @@ class AssetScopeGuard:
         if norm_method not in {m.upper() for m in self.config.allowed_methods}:
             raise GuardBlockedError(f"disallowed HTTP method: {norm_method}", "blocked_scope")
 
-        parts = urlsplit(url)
+        parts = safe_urlsplit(url)
+        if parts is None:
+            raise GuardBlockedError(f"malformed target URL: {url}", "invalid_url")
         host = (parts.hostname or "").lower()
         if self.classify_url(url) != ScopeStatus.IN_SCOPE:
             raise GuardBlockedError(f"out-of-scope or denied target: {url}", "blocked_scope")
