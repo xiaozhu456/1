@@ -199,16 +199,31 @@ class P4WorkerAndCronCatchupTests(unittest.TestCase):
 class P4ApiRouterParityTests(unittest.TestCase):
     def test_all_api_v1_routes_registered_without_duplicates(self) -> None:
         api_main = importlib.import_module("asset_graph.api.main")
-        pairs: list[tuple[str, str]] = []
-        for route in api_main.app.routes:
-            path = getattr(route, "path", "")
-            if not path.startswith("/api/v1/"):
-                continue
-            for m in sorted(getattr(route, "methods", ()) or ()):
-                if m in ("HEAD", "OPTIONS"):
+        from asset_graph.api.routers import ALL_ROUTERS
+
+        router_pairs: list[tuple[str, str]] = []
+        for router in ALL_ROUTERS:
+            for route in getattr(router, "routes", ()):
+                path = getattr(route, "path", "")
+                if not path.startswith("/api/v1/"):
                     continue
-                pairs.append((m, path))
-        self.assertEqual(len(pairs), len(set(pairs)), "duplicate (method, path) routes found")
+                for m in sorted(getattr(route, "methods", ()) or ()):
+                    if m in ("HEAD", "OPTIONS"):
+                        continue
+                    router_pairs.append((m, path))
+        self.assertEqual(len(router_pairs), len(set(router_pairs)), "duplicate (method, path) routes found")
+        self.assertEqual(len(router_pairs), 66)
+
+        schema_paths = api_main.app.openapi().get("paths") or {}
+        openapi_pairs: set[tuple[str, str]] = set()
+        for path, ops in schema_paths.items():
+            if not path.startswith("/api/v1/") or not isinstance(ops, dict):
+                continue
+            for method in ops:
+                m = str(method).upper()
+                if m in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+                    openapi_pairs.add((m, path))
+
         expected_core = {
             ("GET", "/api/v1/health"),
             ("POST", "/api/v1/auth/login"),
@@ -222,8 +237,8 @@ class P4ApiRouterParityTests(unittest.TestCase):
             ("GET", "/api/v1/projects/{pid}/export"),
             ("POST", "/api/v1/notifications/test"),
         }
-        self.assertTrue(expected_core.issubset(set(pairs)), f"missing core routes: {expected_core - set(pairs)}")
-        self.assertEqual(len(pairs), 66)
+        self.assertTrue(expected_core.issubset(openapi_pairs), f"missing core routes: {expected_core - openapi_pairs}")
+        self.assertEqual(openapi_pairs, set(router_pairs))
 
 
 if __name__ == "__main__":
