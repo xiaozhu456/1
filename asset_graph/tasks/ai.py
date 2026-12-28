@@ -38,6 +38,8 @@ def ai_triage_task(
     cb_peers: dict[str, list[str]] = {}
     env_peers: dict[str, list[str]] = {}
     owner_peers: dict[str, list[str]] = {}
+    svc_auth_fields: dict[str, list[str]] = {}
+    svc_b_keywords: dict[str, list[str]] = {}
     for e in edges:
         rel = e.get("rel")
         src, dst = by_id.get(e["src_id"]), by_id.get(e["dst_id"])
@@ -45,6 +47,14 @@ def ai_triage_task(
             continue
         if rel == "exposes_endpoint" and src["kind"] == NodeKind.SERVICE.value and dst["kind"] == NodeKind.ENDPOINT.value:
             svc_eps.setdefault(src["id"], []).append(dst)
+        elif rel == "discovered_by_clue" and src["kind"] == NodeKind.SERVICE.value and dst["kind"] == NodeKind.CLUE.value:
+            dp = dst.get("props") or {}
+            ct = str(dp.get("clue_type") or "")
+            val = str(dp.get("value") or "").strip()
+            if ct == "auth_field_hint" and val:
+                svc_auth_fields.setdefault(src["id"], []).append(val)
+            elif ct == "b_side_keyword" and val:
+                svc_b_keywords.setdefault(src["id"], []).append(val)
         elif rel in ("c_b_hint", "sso_linked"):
             cb_peers.setdefault(src["id"], []).append(dst["canonical_key"])
             cb_peers.setdefault(dst["id"], []).append(src["canonical_key"])
@@ -105,6 +115,8 @@ def ai_triage_task(
                 env_peers=env_peers.get(n["id"]),
                 owner_peers=owner_peers.get(n["id"]),
                 attack_paths=svc_attack_paths.get(n["id"]),
+                auth_fields=svc_auth_fields.get(n["id"]),
+                b_keywords=svc_b_keywords.get(n["id"]),
             )
             brief = analyze_node_with_llm(n["canonical_key"], ctx, api_base=llm_base, api_key=llm_key, model=llm_model)
             store.upsert_node(project_id, NodeKind.SERVICE, n["canonical_key"], props_patch={"ai_analysis": brief})

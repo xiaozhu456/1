@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from typing import Any
 
@@ -765,6 +766,21 @@ def _node_brief(n: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _is_same_host_web_pair(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Return True if two service nodes are merely HTTP(80)/HTTPS(443) of the exact same hostname."""
+    from urllib.parse import urlsplit as _us
+
+    pa = _us(str(a.get("canonical_key") or ""))
+    pb = _us(str(b.get("canonical_key") or ""))
+    ha = (pa.hostname or str((a.get("props") or {}).get("host") or "")).strip().lower()
+    hb = (pb.hostname or str((b.get("props") or {}).get("host") or "")).strip().lower()
+    if not ha or ha != hb:
+        return False
+    port_a = pa.port or int((a.get("props") or {}).get("port") or (443 if pa.scheme == "https" else 80))
+    port_b = pb.port or int((b.get("props") or {}).get("port") or (443 if pb.scheme == "https" else 80))
+    return port_a in (0, 80, 443) and port_b in (0, 80, 443)
+
+
 def _is_usable_service(n: dict[str, Any]) -> bool:
     if n.get("kind") != NodeKind.SERVICE.value:
         return False
@@ -864,7 +880,7 @@ def synthesize_attack_paths(
         core_targets.sort(key=lambda x: (-int(x.get("priority_score") or 0), x["canonical_key"]))
         for entry_n in weak_entries[:3]:
             for target_n in core_targets[:3]:
-                if entry_n["id"] == target_n["id"]:
+                if entry_n["id"] == target_n["id"] or _is_same_host_web_pair(entry_n, target_n):
                     continue
                 signals: list[str] = [f"shared_non_cdn_ip:{ip_node['canonical_key']}"]
                 score = 65
@@ -903,7 +919,7 @@ def synthesize_attack_paths(
         if str(e.get("rel") or "") != EdgeRel.ENV_PAIR.value:
             continue
         sn, dn = usable_svcs.get(e["src_id"]), usable_svcs.get(e["dst_id"])
-        if not sn or not dn or sn["id"] == dn["id"]:
+        if not sn or not dn or sn["id"] == dn["id"] or _is_same_host_web_pair(sn, dn):
             continue
         s_env, d_env = _service_env(sn), _service_env(dn)
         if s_env in _NON_PROD_ENVS and d_env not in _NON_PROD_ENVS:
@@ -975,6 +991,7 @@ def synthesize_attack_paths(
             (peer_id, rel, ev)
             for peer_id, rel, ev in family_neighbors.get(sid, ())
             if str(usable_svcs[peer_id].get("auth_scheme") or "") in _STRONG_AUTH_SCHEMES
+            and not _is_same_host_web_pair(sn, usable_svcs[peer_id])
         ]
         if not strong_peers:
             continue
@@ -1007,7 +1024,7 @@ def synthesize_attack_paths(
         if rel not in (EdgeRel.C_B_HINT.value, EdgeRel.SSO_LINKED.value):
             continue
         sn, dn = usable_svcs.get(e["src_id"]), usable_svcs.get(e["dst_id"])
-        if not sn or not dn or sn["id"] == dn["id"]:
+        if not sn or not dn or sn["id"] == dn["id"] or _is_same_host_web_pair(sn, dn):
             continue
         s_side, d_side = str(sn.get("side_tag") or ""), str(dn.get("side_tag") or "")
         if s_side == SideTag.C_SIDE.value and (d_side == SideTag.B_SIDE.value or str(dn.get("asset_category") or "") in _NON_BUSINESS_CATS):
@@ -1088,6 +1105,122 @@ def synthesize_attack_paths(
     paths = list(raw_paths.values())
     paths.sort(key=lambda x: (-int(x["score"]), -int(x["confidence"]), x["pattern"], x["entry"]["url"], x["target"]["url"]))
     return paths[: max(1, int(limit))]
+
+
+_CB_ENTITY_RE = re.compile(r"/(?:api(?:/v\d+)?|v\d+)/([a-z][a-z0-9_-]{1,24})(?:/|$)", re.IGNORECASE)
+_CB_NON_ENTITIES = {
+    "auth", "login", "logout", "oauth", "sso", "token", "refresh", "captcha",
+    "health", "healthz", "ready", "readyz", "ping", "status", "metrics", "version",
+    "public", "static", "assets", "media", "img", "images", "css", "js", "fonts",
+    "graphql", "ws", "wss", "socket", "webhook", "callback", "v1", "v2", "v3", "v4",
+    "admin", "manage", "console", "backend", "ops", "internal", "common", "misc",
+}
+_CB_ADMIN_PREFIXES = ("admin", "console", "manage", "ops", "backend")
+
+
+def build_c_to_b_checklist(
+    node: dict[str, Any],
+    *,
+    endpoints: list[dict[str, Any]] | None = None,
+    c_b_peers: list[str] | None = None,
+    auth_fields: list[str] | None = None,
+    b_keywords: list[str] | None = None,
+) -> dict[str, Any]:
+    """v3.2 Read-only C-side -> B-side candidate route & vertical-privilege review checklist."""
+    from urllib.parse import urlsplit as _us
+
+    props = node.get("props") or {}
+    side_tag = str(node.get("side_tag") or "")
+    fi = props.get("frontend_intel") if isinstance(props.get("frontend_intel"), dict) else {}
+    wl_paths = list((fi.get("auth_profile") or {}).get("whitelist_paths") or [])[:15]
+    role_fields = sorted({str(x).strip() for x in (auth_fields or []) if str(x).strip()})[:15]
+    js_b_kw = sorted({str(x).strip() for x in (b_keywords or []) if str(x).strip()})[:20]
+    peers = sorted({str(x).strip() for x in (c_b_peers or []) if str(x).strip()})[:10]
+    b_features = list(props.get("b_side_feature_tags") or [])[:10]
+
+    entities: list[str] = []
+    seen_ent: set[str] = set()
+    for ep in endpoints or []:
+        ep_props = ep.get("props") or {}
+        ptmpl = str(ep_props.get("path_template") or ep.get("canonical_key") or "")
+        m = _CB_ENTITY_RE.search(ptmpl)
+        if not m:
+            continue
+        ent = m.group(1).strip().lower()
+        if ent in _CB_NON_ENTITIES or ent in seen_ent:
+            continue
+        seen_ent.add(ent)
+        entities.append(ent)
+        if len(entities) >= 6:
+            break
+
+    inferred_admin_paths: list[dict[str, Any]] = []
+    for ent in entities:
+        for action in ("list", "manage", "export"):
+            inferred_admin_paths.append({
+                "path": f"/admin/{ent}/{action}",
+                "entity": ent,
+                "is_inferred": True,
+                "reason": f"derived_from_c_entity:{ent}",
+            })
+
+    host = (_us(str(node.get("canonical_key") or "")).hostname or str(props.get("host") or "")).strip().lower()
+    inferred_b_hosts: list[str] = []
+    if host and "." in host and not _is_ip_literal(host):
+        parts = host.split(".")
+        root = ".".join(parts[-2:]) if len(parts) >= 2 else host
+        if len(parts) >= 3 and parts[-2] in ("com", "net", "org", "gov", "edu", "co") and len(parts[-1]) == 2:
+            root = ".".join(parts[-3:])
+        existing_hosts = {(_us(p).hostname or "").lower() for p in peers}
+        existing_hosts.add(host)
+        for pfx in _CB_ADMIN_PREFIXES:
+            cand = f"{pfx}.{root}"
+            if cand not in existing_hosts:
+                inferred_b_hosts.append(cand)
+
+    has_signal = (
+        side_tag == SideTag.C_SIDE.value
+        or bool(peers)
+        or bool(role_fields)
+        or bool(js_b_kw)
+        or (bool(entities) and bool(wl_paths))
+    )
+    if not has_signal:
+        return {}
+
+    checks: list[str] = []
+    if peers:
+        checks.append(f"使用 C 端低权限会话验证同源 B 端入口 ({', '.join(peers[:3])}) API 层的角色校验（垂直越权）")
+    if role_fields:
+        checks.append(f"检查前端/响应暴露的角色字段 ({', '.join(role_fields[:5])}) 是否在 JWT/Session 或参数中可篡改")
+    if js_b_kw:
+        checks.append(f"核查前端 JS 残留后台路由/关键词 ({', '.join(js_b_kw[:4])}) 对应接口是否仅做前端隐藏")
+    if wl_paths:
+        checks.append(f"核查前端拦截器免鉴权白名单 ({', '.join(wl_paths[:4])}) 是否包含未授权敏感操作")
+    if inferred_admin_paths:
+        checks.append(f"按 C 端业务实体 ({', '.join(entities[:4])}) 对照核查 B 端管理/批量/导出接口权限边界")
+
+    return {
+        "is_inferred": True,
+        "entities": entities,
+        "candidate_admin_paths": inferred_admin_paths[:18],
+        "linked_b_peers": peers,
+        "candidate_b_hosts": inferred_b_hosts[:5],
+        "role_fields": role_fields,
+        "js_b_keywords": js_b_kw,
+        "whitelist_paths": wl_paths,
+        "b_side_feature_tags": b_features,
+        "review_checks": checks,
+    }
+
+
+def _is_ip_literal(val: str) -> bool:
+    import ipaddress
+    try:
+        ipaddress.ip_address(val.strip("[]"))
+        return True
+    except ValueError:
+        return False
 
 
 def compute_seed_fanout(store: SQLiteAssetStore, project: str, seed_ids: list[str]) -> dict[str, dict[str, int]]:

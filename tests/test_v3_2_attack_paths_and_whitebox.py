@@ -188,6 +188,164 @@ class V32AttackPathsAndWhiteboxTests(unittest.TestCase):
             self.assertIn("frontend_whitebox_summary", pay_sample["context_pack"])
             store.close()
 
+    def test_same_host_http_https_self_pair_filtered_from_attack_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            store = SQLiteAssetStore(Path(td) / "ag.db", Path(td) / "raw")
+            proj = "selfpair"
+            ip_id, _ = store.upsert_node(
+                proj, NodeKind.IP, "199.60.103.225", scope_status=ScopeStatus.IN_SCOPE, source="dns",
+                props_patch={"subnet_24": "199.60.103.0/24"},
+            )
+            http_id, _ = store.upsert_node(
+                proj, NodeKind.SERVICE, "http://book-a-demo.acme.com",
+                scope_status=ScopeStatus.IN_SCOPE, source="seed",
+                liveness_tier=LivenessTier.BIZ_ALIVE, asset_category=AssetCategory.BUSINESS_WEB,
+                legacy_score=45, props_patch={"host": "book-a-demo.acme.com", "port": 80},
+            )
+            https_id, _ = store.upsert_node(
+                proj, NodeKind.SERVICE, "https://book-a-demo.acme.com",
+                scope_status=ScopeStatus.IN_SCOPE, source="seed",
+                liveness_tier=LivenessTier.BIZ_ALIVE, asset_category=AssetCategory.BUSINESS_WEB,
+                props_patch={"host": "book-a-demo.acme.com", "port": 443},
+            )
+            edge_port_id, _ = store.upsert_node(
+                proj, NodeKind.SERVICE, "http://book-a-demo.acme.com:8080",
+                scope_status=ScopeStatus.IN_SCOPE, source="naabu",
+                liveness_tier=LivenessTier.TCP_ONLY, asset_category=AssetCategory.OPS_CONSOLE,
+                legacy_score=30, props_patch={"host": "book-a-demo.acme.com", "port": 8080},
+            )
+            store.upsert_edge(proj, ip_id, http_id, EdgeRel.SERVES, "dns", "ip")
+            store.upsert_edge(proj, ip_id, https_id, EdgeRel.SERVES, "dns", "ip")
+            store.upsert_edge(proj, ip_id, edge_port_id, EdgeRel.SERVES, "naabu", "ip")
+
+            paths = synthesize_attack_paths(store, proj, limit=20)
+            pairs = {(p["entry"]["url"], p["target"]["url"]) for p in paths if p["pattern"] == "legacy_cohosted_core"}
+            self.assertNotIn(("http://book-a-demo.acme.com", "https://book-a-demo.acme.com"), pairs)
+            self.assertIn(("http://book-a-demo.acme.com:8080", "https://book-a-demo.acme.com"), pairs)
+            store.close()
+
+    def test_build_c_to_b_checklist_entity_derivation_and_export(self) -> None:
+        from asset_graph.correlate import build_c_to_b_checklist
+
+        node = {
+            "id": "svc-1",
+            "canonical_key": "https://www.acme.com",
+            "side_tag": SideTag.C_SIDE.value,
+            "liveness_tier": LivenessTier.BIZ_ALIVE.value,
+            "props": {
+                "host": "www.acme.com",
+                "frontend_intel": {
+                    "auth_profile": {"whitelist_paths": ["/api/v1/public/export"]},
+                },
+            },
+        }
+        endpoints = [
+            {"canonical_key": "https://www.acme.com POST /api/v1/order/create", "props": {"path_template": "/api/v1/order/create"}},
+            {"canonical_key": "https://www.acme.com GET /api/v1/invoice/{id}", "props": {"path_template": "/api/v1/invoice/{id}"}},
+            {"canonical_key": "https://www.acme.com GET /api/v1/health", "props": {"path_template": "/api/v1/health"}},
+        ]
+        cl = build_c_to_b_checklist(
+            node,
+            endpoints=endpoints,
+            c_b_peers=["https://admin.acme.com"],
+            auth_fields=["isAdmin", "role"],
+            b_keywords=["/admin/orders"],
+        )
+        self.assertTrue(cl["is_inferred"])
+        self.assertEqual(cl["entities"], ["order", "invoice"])
+        cand_paths = [x["path"] for x in cl["candidate_admin_paths"]]
+        self.assertIn("/admin/order/list", cand_paths)
+        self.assertIn("/admin/invoice/export", cand_paths)
+        self.assertNotIn("admin.acme.com", cl["candidate_b_hosts"])
+        self.assertIn("console.acme.com", cl["candidate_b_hosts"])
+        self.assertGreaterEqual(len(cl["review_checks"]), 4)
+
+        pack = build_service_context_pack(
+            node,
+            endpoints=endpoints,
+            c_b_peers=["https://admin.acme.com"],
+            auth_fields=["isAdmin"],
+            b_keywords=["/admin/orders"],
+        )
+        self.assertEqual(pack["c_to_b_checklist"]["entities"], ["order", "invoice"])
+
+    def test_console_harvest_devops_inventory_ingests_clues_and_graph_edges(self) -> None:
+        from unittest.mock import patch
+        from asset_graph.guardrail import AssetScopeGuard
+        from asset_graph.models import ScopeConfig
+        from asset_graph.plugins.console_harvester import harvest_console_inventory, ingest_console_harvest_result
+        from asset_graph.probe import HttpResponseData
+
+        fake_map = {
+            "/api/v1/targets": json.dumps({
+                "data": {
+                    "activeTargets": [
+                        {
+                            "labels": {"job": "billing-svc", "instance": "billing.acme.com:9100"},
+                            "scrapeUrl": "http://billing.acme.com:9100/metrics",
+                        }
+                    ]
+                }
+            }).encode(),
+            "/api/datasources": json.dumps([
+                {"type": "mysql", "url": "db-internal.acme.com:3306"},
+            ]).encode(),
+            "/api/json?tree=jobs[name,url]": json.dumps({
+                "jobs": [{"name": "deploy-prod-api", "url": "https://ci.acme.com/job/deploy-prod-api/"}]
+            }).encode(),
+            "/api/v4/projects?visibility=public&per_page=100": json.dumps([
+                {"path_with_namespace": "core/payment-backend", "web_url": "https://git.acme.com/core/payment-backend"}
+            ]).encode(),
+        }
+
+        def fake_fetch(url: str, **_kw: object) -> HttpResponseData:
+            for suffix, body in fake_map.items():
+                if url.endswith(suffix):
+                    return HttpResponseData(
+                        url=url, method="GET", pinned_ip="93.184.216.34", status=200,
+                        headers={"Content-Type": "application/json"}, header_order=[],
+                        body=body, content_type="application/json", error_kind="ok",
+                    )
+            return HttpResponseData(
+                url=url, method="GET", pinned_ip="93.184.216.34", status=404,
+                headers={}, header_order=[], body=b"", content_type="", error_kind="ok",
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            store = SQLiteAssetStore(Path(td) / "ag.db", Path(td) / "raw")
+            proj = "devops"
+            guard = AssetScopeGuard(ScopeConfig(project=proj, allowed_hosts=("*.acme.com",)))
+            run_id = store.create_scan_run(proj, mode="incremental")
+            svc_id, _ = store.upsert_node(
+                proj, NodeKind.SERVICE, "https://ops.acme.com",
+                scope_status=ScopeStatus.IN_SCOPE, source="seed",
+                liveness_tier=LivenessTier.BIZ_ALIVE, asset_category=AssetCategory.OPS_CONSOLE,
+            )
+            console_node = store.get_node_by_key(proj, NodeKind.SERVICE, "https://ops.acme.com")
+            with patch("asset_graph.plugins.console_harvester.fetch_http_pinned", side_effect=fake_fetch):
+                res = harvest_console_inventory(
+                    "https://ops.acme.com",
+                    ["prometheus", "grafana", "jenkins", "gitlab"],
+                    guard=guard,
+                )
+            counts = ingest_console_harvest_result(store, proj, run_id, console_node, res, guard)
+            self.assertGreaterEqual(counts["clues"], 4)
+            self.assertGreaterEqual(counts["domains"], 2)
+            self.assertGreaterEqual(counts["services"], 1)
+
+            clue_nodes = store.list_nodes(proj, NodeKind.CLUE)
+            clue_types = {(c.get("props") or {}).get("clue_type") for c in clue_nodes}
+            self.assertTrue({"internal_topology", "cicd_job", "repo_url"}.issubset(clue_types))
+
+            edges = store.list_edges(proj)
+            rels = {e["rel"] for e in edges}
+            self.assertIn(EdgeRel.DISCOVERED_BY_CLUE.value, rels)
+            self.assertIn(EdgeRel.REFERENCES.value, rels)
+
+            changes = store.list_changes(proj)
+            self.assertTrue(any(ch["change_type"] == "console_inventory_harvested" for ch in changes))
+            store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

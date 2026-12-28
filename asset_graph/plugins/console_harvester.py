@@ -15,7 +15,21 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 from ..guardrail import AssetScopeGuard, redact_secrets
-from ..models import ClueType, normalize_domain, normalize_ip, normalize_service_url
+from ..models import (
+    ChangeSeverity,
+    ChangeType,
+    ClueType,
+    EdgeRel,
+    NodeKind,
+    ScopeStatus,
+    infer_env_tag,
+    ip_subnet_24,
+    normalize_clue_key,
+    normalize_domain,
+    normalize_endpoint_key,
+    normalize_ip,
+    normalize_service_url,
+)
 from ..probe import decode_body, fetch_http_pinned
 
 _TRAEFIK_HOST_RE = re.compile(r"Host\(`([^`]{2,120})`\)")
@@ -308,7 +322,11 @@ def harvest_console_inventory(
             harvested_sources.append("jenkins_jobs")
             for j in data["jobs"][:100]:
                 if isinstance(j, dict) and j.get("name"):
-                    _add_unique(clues, {"clue_type": ClueType.CICD_JOB.value, "value": f"jenkins:{j['name']}"[:120]}, seen_clue)
+                    jurl = str(j.get("url") or "").strip()
+                    val = f"jenkins:{j['name']}" + (f" ({redact_secrets(jurl)})" if jurl else "")
+                    _add_unique(clues, {"clue_type": ClueType.CICD_JOB.value, "value": val[:160]}, seen_clue)
+                    if jurl.startswith(("http://", "https://")):
+                        _record_host_or_ip(jurl, domains, ips, clues, seen_dom, seen_ip, seen_clue)
 
     # 11. GitLab public projects
     if "gitlab" in tags:
@@ -411,3 +429,158 @@ def harvest_console_inventory(
         "clues": clues,
         "total_items": len(domains) + len(ips) + len(services) + len(endpoints) + len(clues),
     }
+
+
+_ALLOWED_HARVEST_CLUE_TYPES = {
+    ClueType.INTERNAL_TOPOLOGY.value,
+    ClueType.CICD_JOB.value,
+    ClueType.REPO_URL.value,
+    ClueType.OPENAPI_REF.value,
+}
+
+
+def ingest_console_harvest_result(
+    store: Any,
+    project_id: str,
+    run_id: str | None,
+    console_node: dict[str, Any],
+    harvest_res: dict[str, Any],
+    guard: AssetScopeGuard,
+) -> dict[str, int]:
+    """v3.2 Persist harvested DevOps console inventory into graph nodes (CLUE/DOMAIN/IP/SERVICE/ENDPOINT) and edges."""
+    svc_key = str(console_node["canonical_key"])
+    svc_id = str(console_node["id"])
+    sources = list(harvest_res.get("harvested_sources") or [])
+    ev_ref = f"console:{','.join(sources[:3]) or 'harvest'}"
+
+    store.upsert_node(
+        project_id,
+        NodeKind.SERVICE,
+        svc_key,
+        props_patch={
+            "console_harvest_sources": sources,
+            "console_harvest_count": int(harvest_res.get("total_items") or 0),
+            "internal_service_hints": list(harvest_res.get("domains") or [])[:40] + list(harvest_res.get("ips") or [])[:20],
+        },
+    )
+
+    counts = {"clues": 0, "domains": 0, "ips": 0, "services": 0, "endpoints": 0}
+
+    for cl in (harvest_res.get("clues") or [])[:100]:
+        if not isinstance(cl, dict):
+            continue
+        ct = str(cl.get("clue_type") or ClueType.INTERNAL_TOPOLOGY.value).strip()
+        if ct not in _ALLOWED_HARVEST_CLUE_TYPES:
+            ct = ClueType.INTERNAL_TOPOLOGY.value
+        val = redact_secrets(str(cl.get("value") or "").strip())[:160]
+        if not val:
+            continue
+        ckey = normalize_clue_key(ct, val)
+        cid, created = store.upsert_node(
+            project_id,
+            NodeKind.CLUE,
+            ckey,
+            scope_status=ScopeStatus.IN_SCOPE,
+            source="console_harvest",
+            discovered_from_id=svc_id,
+            props_patch={"clue_type": ct, "value": val, "console_sources": sources[:6]},
+        )
+        store.upsert_edge(project_id, svc_id, cid, EdgeRel.DISCOVERED_BY_CLUE, "console_harvest", ev_ref)
+        if created:
+            counts["clues"] += 1
+
+    for raw_dom in (harvest_res.get("domains") or [])[:60]:
+        dom = normalize_domain(str(raw_dom or ""))
+        if not dom:
+            continue
+        st = guard.classify_host(dom)
+        if st == ScopeStatus.DENIED:
+            continue
+        did, created = store.upsert_node(
+            project_id,
+            NodeKind.DOMAIN,
+            dom,
+            scope_status=st,
+            source="console_harvest",
+            discovered_from_id=svc_id,
+            props_patch={"env_tag": infer_env_tag(dom)},
+        )
+        store.upsert_edge(project_id, svc_id, did, EdgeRel.DISCOVERED_BY_CLUE, "console_harvest", ev_ref)
+        if created:
+            counts["domains"] += 1
+
+    for raw_ip in (harvest_res.get("ips") or [])[:40]:
+        ip = normalize_ip(str(raw_ip or ""))
+        if not ip:
+            continue
+        st = guard.classify_ip(ip)
+        if st == ScopeStatus.DENIED:
+            continue
+        ip_id, created = store.upsert_node(
+            project_id,
+            NodeKind.IP,
+            ip,
+            scope_status=st,
+            source="console_harvest",
+            discovered_from_id=svc_id,
+            props_patch={"subnet_24": ip_subnet_24(ip)},
+        )
+        store.upsert_edge(project_id, svc_id, ip_id, EdgeRel.DISCOVERED_BY_CLUE, "console_harvest", ev_ref)
+        if created:
+            counts["ips"] += 1
+
+    for raw_svc in (harvest_res.get("services") or [])[:40]:
+        sk, host, port, _ = normalize_service_url(str(raw_svc or ""))
+        if not sk or sk == svc_key:
+            continue
+        st = guard.classify_url(sk)
+        if st == ScopeStatus.DENIED:
+            continue
+        nsid, created = store.upsert_node(
+            project_id,
+            NodeKind.SERVICE,
+            sk,
+            scope_status=st,
+            source="console_harvest",
+            discovered_from_id=svc_id,
+            is_shadow_candidate=True,
+            props_patch={"host": host, "port": port, "env_tag": infer_env_tag(host)},
+        )
+        store.upsert_edge(project_id, svc_id, nsid, EdgeRel.REFERENCES, "console_harvest", ev_ref)
+        if created:
+            counts["services"] += 1
+
+    for ep in (harvest_res.get("endpoints") or [])[:100]:
+        if not isinstance(ep, dict):
+            continue
+        path = str(ep.get("path") or "").strip()
+        if not path.startswith("/"):
+            continue
+        method = str(ep.get("method") or "ANY").upper()
+        ekey, ptmpl, params = normalize_endpoint_key(svc_key, path, method)
+        eid, created = store.upsert_node(
+            project_id,
+            NodeKind.ENDPOINT,
+            ekey,
+            scope_status=ScopeStatus.IN_SCOPE,
+            source="console_harvest",
+            discovered_from_id=svc_id,
+            props_patch={"method": method, "path_template": ptmpl, "param_names": params},
+        )
+        store.upsert_edge(project_id, svc_id, eid, EdgeRel.EXPOSES_ENDPOINT, "console_harvest", ev_ref)
+        if created:
+            counts["endpoints"] += 1
+
+    total_new = sum(counts.values())
+    if run_id and total_new > 0:
+        store.record_change(
+            project_id,
+            run_id,
+            svc_id,
+            f"console_inventory:{svc_id}:{','.join(sorted(sources))}:{total_new}",
+            ChangeType.CONSOLE_INVENTORY_HARVESTED,
+            ChangeSeverity.HIGH,
+            f"研运管控台 {svc_key} 只读台账入图：新增 {counts['clues']} 线索 / {counts['domains']} 域名 / {counts['ips']} IP / {counts['services']} 服务 / {counts['endpoints']} 接口",
+            {"sources": sources, **counts},
+        )
+    return counts

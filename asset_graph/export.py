@@ -127,8 +127,11 @@ def build_service_context_pack(
     owner_peers: list[str] | None = None,
     recent_js_diff: dict[str, Any] | None = None,
     attack_paths: list[dict[str, Any]] | None = None,
+    auth_fields: list[str] | None = None,
+    b_keywords: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Build a structured Schema v2.0 context pack for AI triage and `loop_pentest`."""
+    """Build a structured Schema v3.0 context pack for AI triage and `loop_pentest`."""
+    from .correlate import build_c_to_b_checklist
     props = node.get("props") or {}
     ep_samples: list[dict[str, Any]] = []
     for ep in (endpoints or [])[:30]:
@@ -182,6 +185,13 @@ def build_service_context_pack(
         "owner_match_peers": sorted(set(owner_peers or []))[:10],
         "recent_js_diff": dict(recent_js_diff or {}),
         "attack_paths": list(attack_paths or [])[:10],
+        "c_to_b_checklist": build_c_to_b_checklist(
+            node,
+            endpoints=endpoints,
+            c_b_peers=c_b_peers,
+            auth_fields=auth_fields,
+            b_keywords=b_keywords,
+        ),
         "ai_analysis": dict(props.get("ai_analysis") or {}),
     }
 
@@ -203,6 +213,8 @@ def export_loop_samples(
     cb_peers: dict[str, list[str]] = {}
     env_peers: dict[str, list[str]] = {}
     owner_peers: dict[str, list[str]] = {}
+    svc_auth_fields: dict[str, list[str]] = {}
+    svc_b_keywords: dict[str, list[str]] = {}
     for e in edges:
         rel = e.get("rel")
         src, dst = by_id.get(e["src_id"]), by_id.get(e["dst_id"])
@@ -210,6 +222,14 @@ def export_loop_samples(
             continue
         if rel == "exposes_endpoint" and src["kind"] == NodeKind.SERVICE.value and dst["kind"] == NodeKind.ENDPOINT.value:
             svc_endpoints.setdefault(src["id"], []).append(dst)
+        elif rel == "discovered_by_clue" and src["kind"] == NodeKind.SERVICE.value and dst["kind"] == NodeKind.CLUE.value:
+            dp = dst.get("props") or {}
+            ct = str(dp.get("clue_type") or "")
+            val = str(dp.get("value") or "").strip()
+            if ct == "auth_field_hint" and val:
+                svc_auth_fields.setdefault(src["id"], []).append(val)
+            elif ct == "b_side_keyword" and val:
+                svc_b_keywords.setdefault(src["id"], []).append(val)
         elif rel in ("c_b_hint", "sso_linked"):
             cb_peers.setdefault(src["id"], []).append(dst["canonical_key"])
             cb_peers.setdefault(dst["id"], []).append(src["canonical_key"])
@@ -251,6 +271,8 @@ def export_loop_samples(
             env_peers=env_peers.get(n["id"]),
             owner_peers=owner_peers.get(n["id"]),
             attack_paths=svc_attack_paths.get(n["id"]),
+            auth_fields=svc_auth_fields.get(n["id"]),
+            b_keywords=svc_b_keywords.get(n["id"]),
         )
         samples.append(
             {

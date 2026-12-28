@@ -80,6 +80,8 @@ def get_node_detail(nid: str, _user: dict[str, Any] = Depends(require_admin)) ->
     if n["kind"] == NodeKind.JS_ASSET.value:
         n["js_diff"] = store.get_js_diff(nid)
     elif n["kind"] == NodeKind.SERVICE.value:
+        from ...correlate import build_c_to_b_checklist
+
         linked: list[dict[str, Any]] = []
         edges = store.list_edges(n["project_id"])
         js_ids = [e["dst_id"] for e in edges if e["src_id"] == nid and e["rel"] == "loads_js"]
@@ -96,6 +98,40 @@ def get_node_detail(nid: str, _user: dict[str, Any] = Depends(require_admin)) ->
                 }
             )
         n["linked_js_diffs"] = linked
+        ep_nodes = [
+            store.get_node(e["dst_id"])
+            for e in edges
+            if e["src_id"] == nid and e["rel"] == "exposes_endpoint"
+        ]
+        ep_nodes = [x for x in ep_nodes if x]
+        cb_peer_urls: list[str] = []
+        for e in edges:
+            if e["rel"] in ("c_b_hint", "sso_linked") and (e["src_id"] == nid or e["dst_id"] == nid):
+                oid = e["dst_id"] if e["src_id"] == nid else e["src_id"]
+                on = store.get_node(oid)
+                if on:
+                    cb_peer_urls.append(on["canonical_key"])
+        auth_fields: list[str] = []
+        b_keywords: list[str] = []
+        for e in edges:
+            if e["src_id"] == nid and e["rel"] == "discovered_by_clue":
+                cn = store.get_node(e["dst_id"])
+                if not cn:
+                    continue
+                cp = cn.get("props") or {}
+                ct = str(cp.get("clue_type") or "")
+                val = str(cp.get("value") or "").strip()
+                if ct == "auth_field_hint" and val:
+                    auth_fields.append(val)
+                elif ct == "b_side_keyword" and val:
+                    b_keywords.append(val)
+        n["c_to_b_checklist"] = build_c_to_b_checklist(
+            n,
+            endpoints=ep_nodes,
+            c_b_peers=cb_peer_urls,
+            auth_fields=auth_fields,
+            b_keywords=b_keywords,
+        )
     return n
 
 

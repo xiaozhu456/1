@@ -170,7 +170,7 @@ def origin_verify_task(run_id: str, project_id: str, domain: str | None = None, 
 @celery_app.task(name="asset_graph.worker.console_harvest_task")
 def console_harvest_task(run_id: str, project_id: str, max_services: int = 15) -> dict[str, Any]:
     """M4: Run read-only console inventory harvesting against identified console/registry/API-doc services."""
-    from ..plugins.console_harvester import harvest_console_inventory
+    from ..plugins.console_harvester import harvest_console_inventory, ingest_console_harvest_result
     from ..probe import make_dns_resolver
 
     store = get_store()
@@ -183,7 +183,7 @@ def console_harvest_task(run_id: str, project_id: str, max_services: int = 15) -
     guard = AssetScopeGuard(_scope_from_project(proj))
     resolver = make_dns_resolver((proj.get("policy_json") or {}).get("doh_url"))
     console_cats = {"ops_console", "monitoring_apm", "registry_config", "mq_console", "cicd", "debug_metrics", "api_gateway", "api_doc"}
-    console_kw = ("nacos", "consul", "prometheus", "grafana", "kibana", "rabbitmq", "swagger", "openapi", "yapi", "eureka", "actuator", "trellix", "jenkins")
+    console_kw = ("nacos", "consul", "prometheus", "grafana", "kibana", "rabbitmq", "swagger", "openapi", "yapi", "eureka", "actuator", "trellix", "jenkins", "gitlab", "harbor")
 
     cands = []
     for n in store.list_nodes(project_id, NodeKind.SERVICE):
@@ -203,6 +203,7 @@ def console_harvest_task(run_id: str, project_id: str, max_services: int = 15) -
 
     harvested = 0
     total_items = 0
+    ingested_totals = {"clues": 0, "domains": 0, "ips": 0, "services": 0, "endpoints": 0}
     for n in cands[: max(1, min(int(max_services), 30))]:
         pr = n.get("props") or {}
         techs = list(pr.get("tech") or [])
@@ -216,15 +217,18 @@ def console_harvest_task(run_id: str, project_id: str, max_services: int = 15) -
         if res.get("total_items", 0) > 0:
             harvested += 1
             total_items += int(res["total_items"])
-            store.upsert_node(
-                project_id, NodeKind.SERVICE, n["canonical_key"],
-                props_patch={
-                    "console_harvest_sources": res.get("harvested_sources") or [],
-                    "console_harvest_count": int(res["total_items"]),
-                    "internal_service_hints": list(res.get("domains") or [])[:40] + list(res.get("ips") or [])[:20],
-                },
-            )
-    stats = {"source": "console_harvest", "scanned": min(len(cands), max_services), "harvested": harvested, "total_items": total_items}
+            ic = ingest_console_harvest_result(store, project_id, run_id, n, res, guard)
+            for k in ingested_totals:
+                ingested_totals[k] += int(ic.get(k) or 0)
+    if sum(ingested_totals.values()) > 0:
+        recorrelate_task.delay(project_id)
+    stats = {
+        "source": "console_harvest",
+        "scanned": min(len(cands), max_services),
+        "harvested": harvested,
+        "total_items": total_items,
+        "ingested": ingested_totals,
+    }
     store.update_scan_run(run_id, status=ScanStatus.COMPLETED, finished_at=datetime.now(timezone.utc).isoformat(), stats=stats)
     return stats
 
