@@ -133,8 +133,9 @@ class TestNoiseReductionFixes(unittest.TestCase):
                     proj, NodeKind.SERVICE, "https://trust.acme.example",
                     scope_status=ScopeStatus.IN_SCOPE, source="seed",
                     liveness_tier=LivenessTier.BIZ_ALIVE, asset_category=AssetCategory.BUSINESS_WEB,
-                    priority_score=80, props_patch={"host": "trust.acme.example", "port": 443},
+                    props_patch={"host": "trust.acme.example", "port": 443},
                 )
+                st.update_node_priority(s_core, 80, ["core"])
                 s_edge, _ = st.upsert_node(
                     proj, NodeKind.SERVICE, "http://trust.acme.example:2083",
                     scope_status=ScopeStatus.IN_SCOPE, source="naabu",
