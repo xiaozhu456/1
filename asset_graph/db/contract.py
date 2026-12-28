@@ -38,6 +38,7 @@ CORE_STORE_METHODS: tuple[str, ...] = (
     "upsert_edge",
     "list_edges",
     "clear_derived_clusters_and_edges",
+    "correlate_lock",
     "add_observation",
     "list_observations",
     "save_raw_blob",

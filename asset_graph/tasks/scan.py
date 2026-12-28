@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
-from ..models import NodeKind, ScanStatus
+from ..models import NodeKind, ScanStatus, utc_now_iso
 from ..runner import AssetGraphRunner, is_node_due_for_probe, select_rescan_frontier_nodes
 from .common import (
     EXPORT_ROOT,
@@ -102,7 +103,25 @@ def run_scan_task(run_id: str, project_id: str, mode: str = "incremental") -> di
                 node = store.get_node_by_key(project_id, NodeKind.SERVICE if f["target_kind"] == "service" else NodeKind.DOMAIN, f["target_key"])
                 if node:
                     runner._seed_ids.append(node["id"])
-    res = runner.run_seed_records([], run_id=run_id)
+    try:
+        res = runner.run_seed_records([], run_id=run_id)
+    except Exception as exc:
+        err_msg = f"{type(exc).__name__}: {exc}"[:800]
+        try:
+            store.update_scan_run(
+                run_id,
+                status=ScanStatus.FAILED,
+                error_summary=err_msg,
+                finished_at=utc_now_iso(),
+            )
+        except Exception:
+            pass
+        try:
+            store.reset_running_frontier(run_id)
+        except Exception:
+            pass
+        publish_run_event(run_id, {"type": "failed", "run_id": run_id, "error": err_msg})
+        raise
     if selection_summary is not None:
         res["incremental_selection"] = selection_summary
     store.apply_suppression_rules(project_id)
@@ -279,9 +298,11 @@ def recorrelate_task(project_id: str) -> dict[str, Any]:
         return {"skipped": True, "reason": "recorrelate_locked"}
     try:
         store = get_store()
-        store.clear_derived_clusters_and_edges(project_id)
-        cstats = cluster_services(store, project_id)
-        rstats = build_correlations_and_scores(store, project_id)
+        lock_cm = store.correlate_lock(project_id) if hasattr(store, "correlate_lock") else nullcontext()
+        with lock_cm:
+            store.clear_derived_clusters_and_edges(project_id)
+            cstats = cluster_services(store, project_id)
+            rstats = build_correlations_and_scores(store, project_id)
         supp_hits = store.apply_suppression_rules(project_id)
         return {**cstats, **rstats, "suppression_hits": supp_hits}
     finally:

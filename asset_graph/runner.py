@@ -6,6 +6,7 @@ import json
 import signal
 import threading
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import nullcontext
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -510,9 +511,11 @@ class AssetGraphRunner:
                 if prev_sigterm is not None and hasattr(signal, "SIGTERM"):
                     signal.signal(signal.SIGTERM, prev_sigterm)
 
-        self.store.clear_derived_clusters_and_edges(project)
-        cluster_stats = cluster_services(self.store, project, prefer_non_prod_rep=self.config.prefer_non_prod_rep)
-        corr_stats = build_correlations_and_scores(self.store, project, run_id=run_id, seed_keys=self._seed_keys)
+        lock_cm = self.store.correlate_lock(project) if hasattr(self.store, "correlate_lock") else nullcontext()
+        with lock_cm:
+            self.store.clear_derived_clusters_and_edges(project)
+            cluster_stats = cluster_services(self.store, project, prefer_non_prod_rep=self.config.prefer_non_prod_rep)
+            corr_stats = build_correlations_and_scores(self.store, project, run_id=run_id, seed_keys=self._seed_keys)
         seed_fanout = compute_seed_fanout(self.store, project, self._seed_ids)
 
         stats: dict[str, Any] = {

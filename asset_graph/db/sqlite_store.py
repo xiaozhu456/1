@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -294,6 +295,8 @@ class SQLiteAssetStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.raw_store = raw_store or RawBlobStore(self.db_path.parent / "raw")
         self._lock = threading.Lock()
+        self._correlate_locks_guard = threading.Lock()
+        self._correlate_locks: dict[str, threading.Lock] = {}
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA_SQL)
@@ -1314,6 +1317,14 @@ class SQLiteAssetStore:
                 (int(score), json.dumps(reasons, ensure_ascii=False), node_id),
             )
             self._conn.commit()
+
+    @contextmanager
+    def correlate_lock(self, project: str):
+        """Serialize clear+cluster+correlate passes per project in-process."""
+        with self._correlate_locks_guard:
+            lock = self._correlate_locks.setdefault(project, threading.Lock())
+        with lock:
+            yield
 
     def clear_derived_clusters_and_edges(self, project: str) -> None:
         """Clear unlocked auto clusters and derived edges while preserving manual_locked clusters."""

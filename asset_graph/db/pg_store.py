@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -1535,29 +1536,79 @@ class PGAssetStore:
             return int(res.rowcount or 0)
 
     # ---- Clusters ----
-    def upsert_cluster(self, project: str, sig_type: str, sig_value: str, *, is_generic_default: bool, representative_node_id: str | None, member_count: int, manual_locked: bool = False, match_reasons: list[str] | None = None, summary: dict[str, Any] | None = None) -> str:
-        now = datetime.now(timezone.utc)
+    @contextmanager
+    def correlate_lock(self, project: str):
+        """Serialize clear+cluster+correlate passes per project via PG session advisory lock."""
         with self._session() as s:
             pid = self._pid(s, project)
-            c = s.execute(select(Cluster).where(Cluster.project_id == pid, Cluster.sig_type == sig_type, Cluster.sig_value == sig_value)).scalar_one_or_none()
-            rep = _as_uuid(representative_node_id) if representative_node_id else None
-            if c is None:
-                c = Cluster(project_id=pid, sig_type=sig_type, sig_value=sig_value, is_generic_default=is_generic_default, manual_locked=manual_locked, match_reasons=match_reasons or [], representative_node_id=rep, member_count=member_count, summary_json=summary or {}, first_seen=now, last_seen=now)
-                s.add(c)
-                s.commit()
-                s.refresh(c)
-                return str(c.id)
-            if c.manual_locked and not manual_locked:
-                return str(c.id)
-            c.is_generic_default = is_generic_default
-            c.manual_locked = c.manual_locked or manual_locked
-            c.match_reasons = match_reasons or []
-            c.representative_node_id = rep
-            c.member_count = member_count
-            c.summary_json = summary or {}
-            c.last_seen = now
+            bind = s.get_bind()
+        lock_key = f"ag:correlate:{pid}"
+        with bind.connect() as conn:
+            conn.execute(text("SELECT pg_advisory_lock(hashtextextended(:k, 0))"), {"k": lock_key})
+            conn.commit()
+            try:
+                yield
+            finally:
+                try:
+                    conn.execute(text("SELECT pg_advisory_unlock(hashtextextended(:k, 0))"), {"k": lock_key})
+                    conn.commit()
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+
+    def upsert_cluster(self, project: str, sig_type: str, sig_value: str, *, is_generic_default: bool, representative_node_id: str | None, member_count: int, manual_locked: bool = False, match_reasons: list[str] | None = None, summary: dict[str, Any] | None = None) -> str:
+        now = datetime.now(timezone.utc)
+        rep = _as_uuid(representative_node_id) if representative_node_id else None
+        reasons = list(match_reasons or [])
+        summary_dict = dict(summary or {})
+        with self._session() as s:
+            pid = self._pid(s, project)
+            set_values: dict[str, Any] = {
+                "is_generic_default": is_generic_default,
+                "manual_locked": True if manual_locked else Cluster.manual_locked,
+                "match_reasons": reasons,
+                "representative_node_id": rep,
+                "member_count": member_count,
+                "summary_json": summary_dict,
+                "last_seen": now,
+            }
+            conflict_kwargs: dict[str, Any] = {
+                "index_elements": ["project_id", "sig_type", "sig_value"],
+                "set_": set_values,
+            }
+            if not manual_locked:
+                conflict_kwargs["where"] = Cluster.manual_locked.is_(False)
+            stmt = (
+                pg_insert(Cluster)
+                .values(
+                    project_id=pid,
+                    sig_type=sig_type,
+                    sig_value=sig_value,
+                    is_generic_default=is_generic_default,
+                    manual_locked=manual_locked,
+                    match_reasons=reasons,
+                    representative_node_id=rep,
+                    member_count=member_count,
+                    summary_json=summary_dict,
+                    first_seen=now,
+                    last_seen=now,
+                )
+                .on_conflict_do_update(**conflict_kwargs)
+                .returning(Cluster.id)
+            )
+            cid = s.execute(stmt).scalar_one_or_none()
+            if cid is None:
+                cid = s.execute(
+                    select(Cluster.id).where(
+                        Cluster.project_id == pid,
+                        Cluster.sig_type == sig_type,
+                        Cluster.sig_value == sig_value,
+                    )
+                ).scalar_one()
             s.commit()
-            return str(c.id)
+            return str(cid)
 
     def update_node_cluster(self, node_id: str, cluster_id: str | None, is_representative: bool) -> None:
         with self._session() as s:
