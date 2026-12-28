@@ -1685,7 +1685,13 @@ class PGAssetStore:
             else:
                 s.execute(text("UPDATE nodes SET cluster_id=NULL, is_representative=FALSE WHERE project_id=:pid"), {"pid": pid})
                 s.execute(text("DELETE FROM clusters WHERE project_id=:pid"), {"pid": pid})
-            s.execute(text("DELETE FROM edges WHERE project_id=:pid AND rel = ANY(:rels)"), {"pid": pid, "rels": list(_DERIVED_EDGE_RELS)})
+            s.execute(
+                text(
+                    "DELETE FROM edges WHERE project_id=:pid AND rel = ANY(:rels) "
+                    "AND NOT (rel = 'origin_candidate' AND source = 'origin_verify')"
+                ),
+                {"pid": pid, "rels": list(_DERIVED_EDGE_RELS)},
+            )
             s.commit()
 
     def list_clusters(self, project: str) -> list[dict[str, Any]]:

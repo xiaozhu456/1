@@ -673,6 +673,10 @@ class AssetGraphRunner:
         for ip in ips:
             if is_fake_ip(ip):
                 continue
+            ip_props = {"subnet_24": ip_subnet_24(ip)}
+            from .plugins.free_intel import is_known_cdn_ip
+            if is_known_cdn_ip(ip):
+                ip_props["cdn_waf_vendor"] = "cloudflare"
             ip_id, _ = self.store.upsert_node(
                 project,
                 NodeKind.IP,
@@ -681,7 +685,7 @@ class AssetGraphRunner:
                 source="probe_dns",
                 discovered_from_id=src_id if not is_ip else None,
                 expansion_depth=depth + (0 if is_ip else 1),
-                props_patch={"subnet_24": ip_subnet_24(ip)},
+                props_patch=ip_props,
             )
             if not is_ip:
                 self.store.upsert_edge(project, src_id, ip_id, EdgeRel.RESOLVES_TO, "probe_dns", f"dns:{host_or_ip}")
@@ -791,11 +795,15 @@ class AssetGraphRunner:
             root_resp = fetch_http_pinned(cur_url, guard=self.guard, resolver=self.resolver)
 
         if root_resp.pinned_ip and not is_fake_ip(root_resp.pinned_ip):
+            pinned_props = {"subnet_24": ip_subnet_24(root_resp.pinned_ip)}
+            from .plugins.free_intel import is_known_cdn_ip
+            if is_known_cdn_ip(root_resp.pinned_ip):
+                pinned_props["cdn_waf_vendor"] = "cloudflare"
             ip_id, _ = self.store.upsert_node(
                 project, NodeKind.IP, root_resp.pinned_ip,
                 scope_status=self.guard.classify_ip(root_resp.pinned_ip),
                 source="probe_http",
-                props_patch={"subnet_24": ip_subnet_24(root_resp.pinned_ip)},
+                props_patch=pinned_props,
             )
             self.store.upsert_edge(project, ip_id, svc_id, EdgeRel.SERVES, "probe_http", f"ip:{root_resp.pinned_ip}")
 

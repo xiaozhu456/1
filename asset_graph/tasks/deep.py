@@ -68,8 +68,10 @@ def origin_verify_task(run_id: str, project_id: str, domain: str | None = None, 
             svc_by_host[h] = n
 
     # Gather (domain, candidate_ip, port, scheme) pairs from RESOLVES_TO_HIST + edge_side_site same-cert IPs
+    guard = AssetScopeGuard(_scope_from_project(proj))
     pairs: list[tuple[str, str, int, str, str]] = []
     seen_pairs: set[tuple[str, str, int]] = set()
+    skipped_out_of_scope = 0
     target_dom = normalize_domain(domain or "")
     for e in edges:
         if e.get("rel") != "resolves_to_hist":
@@ -80,6 +82,9 @@ def origin_verify_task(run_id: str, project_id: str, domain: str | None = None, 
         dom = normalize_domain(dn["canonical_key"])
         ip = normalize_ip(ipn["canonical_key"])
         if not dom or not ip or (target_dom and dom != target_dom):
+            continue
+        if not dn.get("in_scope") or guard.classify_host(dom) != ScopeStatus.IN_SCOPE:
+            skipped_out_of_scope += 1
             continue
         if is_known_cdn_ip(ip) or (ipn.get("props") or {}).get("cdn_waf_vendor"):
             continue
@@ -93,7 +98,7 @@ def origin_verify_task(run_id: str, project_id: str, domain: str | None = None, 
         if roots:
             primary_dom = roots[0]
             pd_node = store.get_node_by_key(project_id, NodeKind.DOMAIN, primary_dom)
-            if pd_node:
+            if pd_node and pd_node.get("in_scope") and guard.classify_host(primary_dom) == ScopeStatus.IN_SCOPE:
                 for n in all_nodes:
                     if n["kind"] != NodeKind.SERVICE.value or n.get("in_scope"):
                         continue
@@ -160,7 +165,14 @@ def origin_verify_task(run_id: str, project_id: str, domain: str | None = None, 
                         "confidence": vr["confidence"], "reasons": vr["reasons"], "checked_at": vr["checked_at"],
                     })
                     store.upsert_node(project_id, NodeKind.SERVICE, svc["canonical_key"], props_patch={"verified_origins": cur_vo[:10]})
-    stats = {"source": "origin_verify", "candidates": len(pairs), "checked": checked, "verified": verified, "probable": probable}
+    stats = {
+        "source": "origin_verify",
+        "candidates": len(pairs),
+        "checked": checked,
+        "verified": verified,
+        "probable": probable,
+        "skipped_out_of_scope": skipped_out_of_scope,
+    }
     store.update_scan_run(run_id, status=ScanStatus.COMPLETED, finished_at=datetime.now(timezone.utc).isoformat(), stats=stats)
     if verified or probable:
         recorrelate_task.delay(project_id)

@@ -7,6 +7,7 @@ from collections import defaultdict
 from typing import Any
 
 from .db.sqlite_store import SQLiteAssetStore
+from .plugins.free_intel import is_known_cdn_ip
 from .models import (
     AssetCategory,
     AuthScheme,
@@ -156,7 +157,7 @@ def build_correlations_and_scores(
 
     shared_non_cdn_services: set[str] = set()
     for infra_id, sids in ip_to_services.items():
-        if (by_id.get(infra_id, {}).get("props") or {}).get("cdn_waf_vendor"):
+        if _is_cdn_ip_node(by_id.get(infra_id)):
             continue
         uniq = set(sids)
         if 2 <= _distinct_host_count(uniq) <= _HIGH_FANOUT_THRESHOLD and not _all_behind_cdn(uniq):
@@ -200,7 +201,7 @@ def build_correlations_and_scores(
             continue
         for hip_id in sorted(hist_ids - curr_ids):
             hip = by_id[hip_id]
-            if hip["props"].get("cdn_waf_vendor"):
+            if _is_cdn_ip_node(hip):
                 continue
             store.upsert_edge(
                 project, did, hip_id, EdgeRel.ORIGIN_CANDIDATE, "correlate", "pdns_hist_vs_cdn", confidence=80
@@ -777,6 +778,36 @@ def _node_brief(n: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _is_cdn_ip_node(ip_node: dict[str, Any] | None) -> bool:
+    if not ip_node:
+        return False
+    if (ip_node.get("props") or {}).get("cdn_waf_vendor"):
+        return True
+    return is_known_cdn_ip(str(ip_node.get("canonical_key") or ""))
+
+
+def _host_fold_key(n: dict[str, Any]) -> str:
+    """Fold HTTP(80)/HTTPS(443) of the same host into one key, preserving non-standard ports."""
+    from urllib.parse import urlsplit as _us
+
+    url = str(n.get("url") or n.get("canonical_key") or "")
+    p = _us(url)
+    host = (p.hostname or str((n.get("props") or {}).get("host") or "")).strip().lower()
+    if not host:
+        return url.lower()
+    port = p.port or int((n.get("props") or {}).get("port") or (443 if p.scheme == "https" else 80))
+    return host if port in (0, 80, 443) else f"{host}:{port}"
+
+
+def _path_fold_rank(item: dict[str, Any]) -> tuple[int, int, int, int]:
+    e_url = str(item["entry"].get("url") or "")
+    t_url = str(item["target"].get("url") or "")
+    e_alive = 1 if item["entry"].get("liveness_tier") in (LivenessTier.BIZ_ALIVE.value, LivenessTier.AUTH_GATED.value) else 0
+    t_alive = 1 if item["target"].get("liveness_tier") in (LivenessTier.BIZ_ALIVE.value, LivenessTier.AUTH_GATED.value) else 0
+    https_bonus = (1 if e_url.startswith("https://") else 0) + (1 if t_url.startswith("https://") else 0)
+    return (int(item["score"]), e_alive + t_alive, https_bonus, int(item["confidence"]))
+
+
 def _is_same_host_web_pair(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """Return True if two service nodes are merely HTTP(80)/HTTPS(443) of the exact same hostname."""
     from urllib.parse import urlsplit as _us
@@ -851,9 +882,9 @@ def synthesize_attack_paths(
     raw_paths: dict[tuple[str, str, str], dict[str, Any]] = {}
 
     def _add_path(item: dict[str, Any]) -> None:
-        key = (item["pattern"], item["entry"]["id"], item["target"]["id"])
+        key = (item["pattern"], _host_fold_key(item["entry"]), _host_fold_key(item["target"]))
         cur = raw_paths.get(key)
-        if cur is None or int(item["score"]) > int(cur["score"]):
+        if cur is None or _path_fold_rank(item) > _path_fold_rank(cur):
             raw_paths[key] = item
 
     # Pattern 1: legacy_cohosted_core (weak/legacy/edge service sharing a non-CDN IP with core business service)
@@ -862,7 +893,7 @@ def synthesize_attack_paths(
         if not ip_node:
             continue
         ip_props = ip_node.get("props") or {}
-        if ip_props.get("cdn_waf_vendor"):
+        if _is_cdn_ip_node(ip_node):
             continue
         uniq_sids = list(dict.fromkeys(sids))
         if len(uniq_sids) < 2:
@@ -938,6 +969,10 @@ def synthesize_attack_paths(
         elif d_env in _NON_PROD_ENVS and s_env not in _NON_PROD_ENVS:
             entry_n, target_n = dn, sn
         else:
+            continue
+        # Skip low-signal mirror pairs where both endpoints are blank/error pages or unknown liveness.
+        _live_tiers = {LivenessTier.BIZ_ALIVE.value, LivenessTier.AUTH_GATED.value}
+        if entry_n.get("liveness_tier") not in _live_tiers and target_n.get("liveness_tier") not in _live_tiers:
             continue
         signals = [f"env_pair:{_service_env(entry_n)}->{_service_env(target_n) or 'prod'}", f"ev={e.get('evidence_ref') or 'correlate'}"]
         score = 72

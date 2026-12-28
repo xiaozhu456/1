@@ -1345,7 +1345,8 @@ class SQLiteAssetStore:
                 self._conn.execute("DELETE FROM clusters WHERE project=?", (project,))
             rel_ph = ",".join("?" * len(_DERIVED_EDGE_RELS))
             self._conn.execute(
-                f"DELETE FROM edges WHERE project=? AND rel IN ({rel_ph})",
+                f"DELETE FROM edges WHERE project=? AND rel IN ({rel_ph}) "
+                "AND NOT (rel = 'origin_candidate' AND source = 'origin_verify')",
                 [project, *_DERIVED_EDGE_RELS],
             )
             self._conn.commit()
