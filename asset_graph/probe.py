@@ -464,6 +464,7 @@ def fetch_http_pinned(
     max_bytes: int | None = None,
     skip_binary: bool = True,
     host_override: str | None = None,
+    extra_headers: dict[str, str] | None = None,
     resolver: Callable[[str], list[str]] | None = None,
 ) -> HttpResponseData:
     cfg: ScopeConfig = guard.config
@@ -519,16 +520,32 @@ def fetch_http_pinned(
         else:
             conn = _PinnedHTTPConnection(allowed_ip, port, timeout=cfg.request_timeout_sec)
 
+        req_headers: dict[str, str] = {
+            "Host": host_header,
+            "User-Agent": cfg.user_agent,
+            "Accept": "*/*",
+            "Accept-Encoding": "gzip, deflate",
+            "Connection": "close",
+        }
+        if extra_headers:
+            existing_lower = {k.lower(): k for k in req_headers}
+            for raw_k, raw_v in extra_headers.items():
+                k = str(raw_k or "").strip()
+                v = str(raw_v or "").strip()
+                if not k or "\r" in k or "\n" in k or "\r" in v or "\n" in v:
+                    continue
+                kl = k.lower()
+                if kl in ("host", "connection", "content-length", "transfer-encoding"):
+                    continue
+                if kl in existing_lower:
+                    req_headers[existing_lower[kl]] = v
+                else:
+                    req_headers[k] = v
+
         conn.request(
             method.upper(),
             pq,
-            headers={
-                "Host": host_header,
-                "User-Agent": cfg.user_agent,
-                "Accept": "*/*",
-                "Accept-Encoding": "gzip, deflate",
-                "Connection": "close",
-            },
+            headers=req_headers,
         )
         resp = conn.getresponse()
         if isinstance(conn, _PinnedHTTPSConnection) and conn.peer_der:

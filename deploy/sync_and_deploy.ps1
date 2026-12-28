@@ -47,7 +47,7 @@ if [ "$DoTests" = "1" ]; then
   echo "[5/5] Running container unittest gate..."
   docker exec asset-graph-api-1 rm -rf /tmp/ag_tests
   docker cp /opt/asset-graph/tests asset-graph-api-1:/tmp/ag_tests
-  docker exec -e PYTHONPATH=/app:/tmp/ag_tests asset-graph-api-1 python -m unittest test_enum_db_parity test_v3_capabilities test_v3_2_attack_paths_and_whitebox test_p4_refactor_and_cron test_client_and_quality test_v2_3_deep_discovery test_v2_2_tools_and_ai test_cli_scanners test_free_intel test_mapping_multi test_runner_concurrency
+  docker exec -e PYTHONPATH=/app:/tmp/ag_tests asset-graph-api-1 python -m unittest test_enum_db_parity test_v3_capabilities test_v3_2_attack_paths_and_whitebox test_p0_cors_and_backoff test_p4_refactor_and_cron test_client_and_quality test_v2_3_deep_discovery test_v2_2_tools_and_ai test_cli_scanners test_free_intel test_mapping_multi test_runner_concurrency
   docker exec asset-graph-api-1 rm -rf /tmp/ag_tests
 fi
 echo "HEALTH CHECK:"

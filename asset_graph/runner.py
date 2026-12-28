@@ -7,6 +7,7 @@ import signal
 import threading
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -40,6 +41,7 @@ from .models import (
     FrontierStatus,
     LivenessTier,
     NodeKind,
+    NodeLifecycle,
     ProbeKind,
     ScanDecision,
     ScanStatus,
@@ -88,6 +90,71 @@ _CONSOLE_ALERT_CATS = {
     AssetCategory.DEBUG_METRICS.value,
     AssetCategory.DB_UI.value,
 }
+
+
+def is_node_due_for_probe(
+    node: dict[str, Any],
+    *,
+    now: datetime | None = None,
+    grace_minutes: int = 30,
+) -> bool:
+    """Return True if a node has no next_probe_at or its scheduled re-probe window is due (with grace)."""
+    raw = str(node.get("next_probe_at") or "").strip()
+    if not raw:
+        return True
+    try:
+        ts = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+        due = datetime.fromisoformat(ts)
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return True
+    ref = now if now is not None else datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    return due <= ref + timedelta(minutes=max(0, int(grace_minutes)))
+
+
+def select_rescan_frontier_nodes(
+    nodes: list[dict[str, Any]],
+    *,
+    mode: str = "incremental",
+    allow_private_ips: bool = False,
+    now: datetime | None = None,
+    grace_minutes: int = 30,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+    """Select due in-scope services and domains for rescan, honoring adaptive next_probe_at backoff in incremental mode."""
+    ref = now if now is not None else datetime.now(timezone.utc)
+    is_incremental = str(mode or "incremental").lower() == "incremental"
+    services: list[dict[str, Any]] = []
+    domains: list[dict[str, Any]] = []
+    skipped = {"backoff": 0, "blocked_scope": 0, "suppressed_or_oob": 0}
+
+    for n in nodes:
+        if not n.get("in_scope") or n.get("lifecycle") == NodeLifecycle.SUPPRESSED.value:
+            skipped["suppressed_or_oob"] += 1
+            continue
+        kind = n.get("kind")
+        if kind == NodeKind.SERVICE.value:
+            key = str(n.get("canonical_key") or "")
+            if key.startswith("udp://"):
+                continue
+            if is_incremental:
+                err_reason = str((n.get("props") or {}).get("error_reason") or "")
+                if err_reason == "blocked_scope" and not allow_private_ips:
+                    skipped["blocked_scope"] += 1
+                    continue
+                if not is_node_due_for_probe(n, now=ref, grace_minutes=grace_minutes):
+                    skipped["backoff"] += 1
+                    continue
+            services.append(n)
+        elif kind == NodeKind.DOMAIN.value:
+            if is_incremental and not is_node_due_for_probe(n, now=ref, grace_minutes=grace_minutes):
+                skipped["backoff"] += 1
+                continue
+            domains.append(n)
+
+    return services, domains, skipped
 
 
 def load_scope_config(path: str | Path) -> ScopeConfig:
@@ -147,6 +214,7 @@ class AssetGraphRunner:
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         write_exports: bool = True,
         probe_concurrency: int = 10,
+        incremental_mode: bool = False,
     ) -> None:
         self.config = config
         self.out_dir = Path(out_dir)
@@ -168,6 +236,7 @@ class AssetGraphRunner:
         self._write_exports = write_exports
         self._state_lock = threading.Lock()
         self.probe_concurrency = max(1, min(int(probe_concurrency), 12))
+        self.incremental_mode = bool(incremental_mode)
 
         for stype, sval, label in blacklist_entries or []:
             self.store.add_blacklist_entry(stype, sval, label)
@@ -567,6 +636,8 @@ class AssetGraphRunner:
                 project, run_id, src_id, ProbeKind.DNS, url=host_or_ip, error_kind="ok" if ips else "dns_failed", meta={"ips": ips}
             )
 
+        connectable_ips: list[str] = []
+        private_ips: list[str] = []
         for ip in ips:
             if is_fake_ip(ip):
                 continue
@@ -582,6 +653,12 @@ class AssetGraphRunner:
             )
             if not is_ip:
                 self.store.upsert_edge(project, src_id, ip_id, EdgeRel.RESOLVES_TO, "probe_dns", f"dns:{host_or_ip}")
+            if not self.guard.is_ip_connect_allowed(ip):
+                # Preserve internal/SSRF-blocked IP + RESOLVES_TO topology clue,
+                # but do not spawn unreachable HTTP/HTTPS service nodes for it.
+                private_ips.append(ip)
+                continue
+            connectable_ips.append(ip)
             for scheme in self.default_schemes:
                 port = 443 if scheme == "https" else 80
                 if self.config.allowed_ports and port not in self.config.allowed_ports:
@@ -589,16 +666,40 @@ class AssetGraphRunner:
                 svc_key, _, _, _ = normalize_service_url(f"{scheme}://{host_or_ip}:{port}")
                 if self.guard.classify_url(svc_key) != ScopeStatus.IN_SCOPE:
                     continue
-                svc_id, _ = self.store.upsert_node(
+                existing_svc = self.store.get_node_by_key(project, NodeKind.SERVICE, svc_key)
+                if existing_svc and existing_svc.get("lifecycle") == NodeLifecycle.SUPPRESSED.value:
+                    continue
+                svc_id, created_svc = self.store.upsert_node(
                     project, NodeKind.SERVICE, svc_key, scope_status=ScopeStatus.IN_SCOPE, source="probe_dns",
                     discovered_from_id=ip_id, expansion_depth=depth + 1,
                     props_patch={"host": host_or_ip, "port": port, "env_tag": infer_env_tag(host_or_ip)},
                 )
                 self.store.upsert_edge(project, ip_id, svc_id, EdgeRel.SERVES, "probe_dns", f"dns:{host_or_ip}")
+                if (
+                    self.incremental_mode
+                    and not created_svc
+                    and existing_svc is not None
+                    and not is_node_due_for_probe(existing_svc)
+                ):
+                    continue
                 self.store.enqueue_frontier(
                     project, run_id, "service", svc_key, depth=depth, priority=9,
                     source_ref=f"dns:{host_or_ip}", trigger_reason="domain_dns_expand",
                 )
+
+        if not is_ip:
+            has_connectable = bool(connectable_ips)
+            self.store.upsert_node(
+                project,
+                NodeKind.DOMAIN,
+                host_or_ip,
+                liveness_tier=LivenessTier.UNKNOWN if has_connectable else LivenessTier.UNREACHABLE,
+                props_patch={
+                    "private_ip_only": bool(private_ips and not connectable_ips),
+                    "dns_ip_count": len(connectable_ips),
+                },
+            )
+            self.store.record_probe_health(src_id, run_id, project, reachable=has_connectable)
 
     def _process_service(self, run_id: str, service_key: str, depth: int) -> None:
         project = self.config.project

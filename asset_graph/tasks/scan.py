@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..models import NodeKind, ScanStatus
-from ..runner import AssetGraphRunner
+from ..runner import AssetGraphRunner, is_node_due_for_probe, select_rescan_frontier_nodes
 from .common import (
     EXPORT_ROOT,
     _is_primary_completed_scan,
@@ -43,15 +43,24 @@ def run_scan_task(run_id: str, project_id: str, mode: str = "incremental") -> di
 
     # Seed frontier for fresh runs that don't yet have queued frontier items.
     existing_frontier = store.list_frontier(run_id)
+    selection_summary: dict[str, int] | None = None
     if not existing_frontier:
         nodes = store.list_nodes(project_id, include_inferred=False)
-        for n in nodes:
-            if not n.get("in_scope") or n.get("lifecycle") == "suppressed":
-                continue
-            if n["kind"] == NodeKind.SERVICE.value and not n["canonical_key"].startswith("udp://"):
-                store.enqueue_frontier(project_id, run_id, "service", n["canonical_key"], depth=0, priority=10, source_ref="project_rescan", trigger_reason=f"{mode}_rescan")
-            elif n["kind"] == NodeKind.DOMAIN.value:
-                store.enqueue_frontier(project_id, run_id, "domain", n["canonical_key"], depth=0, priority=8, source_ref="project_rescan", trigger_reason=f"{mode}_rescan")
+        sel_svcs, sel_doms, skipped = select_rescan_frontier_nodes(
+            nodes,
+            mode=mode,
+            allow_private_ips=bool(cfg.allow_private_ips),
+        )
+        for n in sel_svcs:
+            store.enqueue_frontier(project_id, run_id, "service", n["canonical_key"], depth=0, priority=10, source_ref="project_rescan", trigger_reason=f"{mode}_rescan")
+        for n in sel_doms:
+            store.enqueue_frontier(project_id, run_id, "domain", n["canonical_key"], depth=0, priority=8, source_ref="project_rescan", trigger_reason=f"{mode}_rescan")
+        selection_summary = {
+            "enqueued_services": len(sel_svcs),
+            "enqueued_domains": len(sel_doms),
+            "skipped_backoff": skipped["backoff"],
+            "skipped_blocked_scope": skipped["blocked_scope"],
+        }
 
     cancel_key = f"ag:run:{run_id}:cancel"
     rc = get_redis()
@@ -76,6 +85,7 @@ def run_scan_task(run_id: str, project_id: str, mode: str = "incremental") -> di
         on_progress=_on_progress,
         write_exports=True,
         probe_concurrency=int((proj.get("policy_json") or {}).get("probe_concurrency") or 10),
+        incremental_mode=(str(mode or "incremental").lower() == "incremental"),
     )
     if existing_frontier:
         # Restore seed keys for fanout stats on initial run.
@@ -86,13 +96,17 @@ def run_scan_task(run_id: str, project_id: str, mode: str = "incremental") -> di
                 if node:
                     runner._seed_ids.append(node["id"])
     res = runner.run_seed_records([], run_id=run_id)
+    if selection_summary is not None:
+        res["incremental_selection"] = selection_summary
     store.apply_suppression_rules(project_id)
     dispatch_notifications_task.delay(project_id, run_id)
 
     # Auto-chain follow-up enrichment pipelines once per cooldown window on primary completed scans.
     auto_chained: list[str] = []
     policy = dict(proj.get("policy_json") or {})
-    if _is_primary_completed_scan(existing_frontier, res):
+    if _is_primary_completed_scan(existing_frontier, res) and (
+        int(res.get("processed_frontier", 0)) > 0 or str(mode or "").lower() == "full"
+    ):
         rc = get_redis()
         # 1) Go CLI scanners (1h cooldown)
         if bool(policy.get("auto_cli_tools", True)):
@@ -239,6 +253,11 @@ def run_scan_task(run_id: str, project_id: str, mode: str = "incremental") -> di
                 rc.delete(f"ag:autoconsole:{project_id}")
     if auto_chained:
         res["auto_chained_cli"] = auto_chained
+    if selection_summary is not None or auto_chained:
+        persisted_stats = {
+            k: v for k, v in res.items() if k not in ("run_id", "status", "seed_fanout")
+        }
+        store.update_scan_run(run_id, stats=persisted_stats)
     return res
 
 
