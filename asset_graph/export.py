@@ -204,7 +204,7 @@ def build_service_context_pack(
             "is_inferred": bool(ep.get("is_inferred", False)),
         })
     return {
-        "schema_version": "3.1",
+        "schema_version": "3.0",
         # Core posture + relational/attack-path fields FIRST so prompt slicing never drops them
         "liveness_tier": node.get("liveness_tier"),
         "baseline_mode": node.get("baseline_mode"),
