@@ -64,6 +64,11 @@ _META_PATHS = (
     "/manifest.json",
     "/crossdomain.xml",
 )
+_RUNTIME_CONFIG_PATHS = (
+    "/env-config.js",
+    "/config.js",
+    "/runtime-config.js",
+)
 
 
 def _is_noise_domain(dom: str) -> bool:
@@ -332,6 +337,27 @@ def harvest_meta_files(
         elif path == "/crossdomain.xml" and "cross-domain-policy" in text[:400].lower():
             _parse_crossdomain_xml(text, self_host, domains, clues)
 
+    env_config_map: dict[str, str] = {}
+    from ..extract import extract_js_clues
+    for rpath in _RUNTIME_CONFIG_PATHS:
+        url = f"{base_url}{rpath}"
+        resp = fetch_http_pinned(url, guard=guard, max_bytes=131072, resolver=resolver)
+        if resp.error_kind != "ok" or resp.status != 200 or not resp.body:
+            continue
+        ct = (resp.content_type or "").lower()
+        if "text/html" in ct:
+            continue
+        text = decode_body(resp.body[:131072], resp.content_type)
+        if text.lstrip()[:15].lower().startswith("<!doctype"):
+            continue
+        fetched.append(rpath)
+        jclues = extract_js_clues(base_url, text, js_url=url)
+        rc_map = (jclues.frontend_intel or {}).get("env_config_map") or {}
+        for k, v in list(rc_map.items())[:30]:
+            env_config_map[str(k)] = str(v)
+        for eh in (jclues.env_hosts or [])[:15]:
+            _add_dom(domains, eh, self_host)
+
     return {
         "domains": sorted(domains)[:60],
         "paths": paths[:80],
@@ -339,4 +365,5 @@ def harvest_meta_files(
         "clues": clues[:80],
         "sso_issuer": sso_issuer,
         "fetched_paths": fetched,
+        "env_config_map": env_config_map,
     }

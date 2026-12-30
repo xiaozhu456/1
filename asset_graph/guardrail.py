@@ -67,6 +67,8 @@ _SECRET_PATTERNS = (
     re.compile(r"(?i)\b(cookie|set-cookie)\s*:\s*[^\r\n]+"),
     re.compile(r"\b(?:AKIA[0-9A-Z]{16}|sk_(?:live|test)_[A-Za-z0-9]{10,}|ghp_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_\-]{16,}|xox[baprs]-[A-Za-z0-9\-]{10,})\b"),
     re.compile(r"""(?i)([?&](?:api[_-]?key|apikey|key|token|access[_-]?token|auth[_-]?token|secret|password|passwd|pass|sig|x-api-key)=)([^&#\s'"`]+)"""),
+    re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"),
+    re.compile(r"\bSG\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\b"),
 )
 
 
@@ -80,6 +82,8 @@ def redact_secrets(text: str) -> str:
     out = _SECRET_PATTERNS[3].sub(r"\1: [REDACTED]", out)
     out = _SECRET_PATTERNS[4].sub("[REDACTED_AWS_KEY]", out)
     out = _SECRET_PATTERNS[5].sub(r"\1[REDACTED]", out)
+    out = _SECRET_PATTERNS[6].sub("[REDACTED_GCP_KEY]", out)
+    out = _SECRET_PATTERNS[7].sub("[REDACTED_SENDGRID_KEY]", out)
     return out
 
 

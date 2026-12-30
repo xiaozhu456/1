@@ -310,6 +310,7 @@ def project_ai_handoff_bundle(
     min_score: int = Query(0, ge=-100, le=200),
     pattern: str | None = Query(None),
     exclude_false_positive: bool = Query(True),
+    compact: bool = Query(False),
     _user: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     store = get_store()
@@ -322,4 +323,5 @@ def project_ai_handoff_bundle(
         min_score=min_score,
         pattern=pattern or None,
         exclude_false_positive=exclude_false_positive,
+        compact=compact,
     )

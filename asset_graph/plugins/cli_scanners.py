@@ -61,8 +61,9 @@ def _is_forbidden_ip(ip_str: str) -> bool:
     return False
 
 
-def _run_bounded(cmd: list[str], *, timeout: int = 120) -> tuple[int, str, str]:
+def _run_bounded(cmd: list[str], *, timeout: int = 120, extra_env: dict[str, str] | None = None) -> tuple[int, str, str]:
     try:
+        eff_env = ({**os.environ, **extra_env}) if extra_env else None
         proc = subprocess.run(
             cmd,
             capture_output=True,
@@ -70,6 +71,7 @@ def _run_bounded(cmd: list[str], *, timeout: int = 120) -> tuple[int, str, str]:
             errors="replace",
             timeout=max(5, int(timeout)),
             check=False,
+            env=eff_env,
         )
         stdout = proc.stdout or ""
         stderr = proc.stderr or ""
@@ -129,6 +131,7 @@ def run_subfinder(
     timeout: int = 120,
     max_results: int = 500,
     rate_limit: int = 10,
+    proxy_url: str | None = None,
     tool_dir: str | None = None,
 ) -> dict[str, Any]:
     binary = _find_binary("subfinder", tool_dir)
@@ -139,7 +142,9 @@ def run_subfinder(
         return {"tool": "subfinder", "domain": domain, "hits": [], "returncode": 0, "stderr": "invalid domain"}
     rl = max(1, min(int(rate_limit), 50))
     cmd = [binary, "-d", base, "-silent", "-oJ", "-cs", "-rl", str(rl), "-timeout", "10"]
-    rc, stdout, stderr = _run_bounded(cmd, timeout=timeout)
+    px = (proxy_url or "").strip()
+    extra_env = {"HTTP_PROXY": px, "HTTPS_PROXY": px} if px else None
+    rc, stdout, stderr = _run_bounded(cmd, timeout=timeout, extra_env=extra_env)
     hits = parse_subfinder_jsonl(stdout, base, max_results=max_results)
     return {"tool": "subfinder", "domain": base, "hits": hits, "returncode": rc, "stderr": stderr}
 
@@ -310,6 +315,7 @@ def run_katana(
     rate_limit: int = 10,
     timeout: int = 180,
     max_results: int = 500,
+    proxy_url: str | None = None,
     tool_dir: str | None = None,
 ) -> dict[str, Any]:
     binary = _find_binary("katana", tool_dir)
@@ -330,6 +336,9 @@ def run_katana(
             "-jc", "-xhr", "-fx", "-j", "-or", "-ob", "-silent", "-nc",
             "-rl", str(eff_rl), "-timeout", "10", "-ct", f"{ct_sec}s",
         ]
+        px = (proxy_url or "").strip()
+        if px:
+            cmd.extend(["-proxy", px])
         rc, stdout, stderr = _run_bounded(cmd, timeout=timeout)
     finally:
         Path(list_path).unlink(missing_ok=True)
@@ -803,9 +812,10 @@ def run_httpx(
     max_results: int = 500,
     resolver: Callable[[str], list[str]] | None = None,
     allow_private_ips: bool = False,
+    proxy_url: str | None = None,
     tool_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Run ProjectDiscovery `httpx` with optional DoH real-IP resolution (-H Host + -sni) to bypass VPN Fake-IP."""
+    """Run ProjectDiscovery `httpx` with optional DoH real-IP resolution (-H Host + -sni) or -proxy."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
     from urllib.parse import urlsplit
 
@@ -817,8 +827,9 @@ def run_httpx(
         return {"tool": "httpx", "hits": [], "scanned_targets": 0, "returncode": 0, "stderr": "no valid targets"}
     eff_method = method.upper() if method.upper() in ("GET", "HEAD", "OPTIONS") else "GET"
     eff_rl = max(1, min(int(rate_limit), 50))
+    px = (proxy_url or "").strip()
 
-    if resolver is None:
+    if resolver is None or px:
         with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
             tf.write("\n".join(clean) + "\n")
             list_path = tf.name
@@ -828,6 +839,8 @@ def run_httpx(
                 "-td", "-title", "-status-code", "-cdn", "-favicon", "-include-response-header",
                 "-x", eff_method, "-rl", str(eff_rl), "-timeout", "10", "-retries", "0",
             ]
+            if px:
+                cmd.extend(["-proxy", px])
             rc, stdout, stderr = _run_bounded(cmd, timeout=timeout)
         finally:
             Path(list_path).unlink(missing_ok=True)

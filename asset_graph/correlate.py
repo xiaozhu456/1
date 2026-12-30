@@ -314,9 +314,14 @@ def build_correlations_and_scores(
             if len(mids) >= 2:
                 pair_groups.append((f"cluster:{cid}", mids, 85))
     for cert_id, sids in cert_to_services.items():
+        c_node = by_id.get(cert_id) or {}
+        c_cn = str((c_node.get("props") or {}).get("subject_cn") or c_node.get("canonical_key") or "").strip()
+        # Skip wildcard certificates for env_pair to avoid pairing unrelated subdomains (e.g. beta-api <-> my).
+        if c_cn.startswith("*."):
+            continue
         in_sids = [sid for sid in set(sids) if _node_in_scope(by_id.get(sid, {}))]
         if cert_id not in high_fanout_infra and len(in_sids) >= 2:
-            pair_groups.append((f"cert:{by_id[cert_id]['canonical_key'][:12]}", in_sids, 85))
+            pair_groups.append((f"cert:{c_node['canonical_key'][:12]}", in_sids, 85))
 
     stem_buckets: dict[str, list[str]] = defaultdict(list)
     for n in services:
@@ -1337,6 +1342,14 @@ def synthesize_attack_paths(
         ]
         sm_hints = list(sp.get("sourcemap_comment_hints") or [])
         sec_hints = list(sp.get("js_secret_hints") or [])
+        high_sec_hints = [
+            h for h in sec_hints
+            if isinstance(h, dict) and str(h.get("severity") or "").lower() in ("high", "critical", "medium")
+        ]
+        low_sec_hints = [
+            h for h in sec_hints
+            if not (isinstance(h, dict) and str(h.get("severity") or "").lower() in ("high", "critical", "medium"))
+        ]
         wl_paths = list(((sp.get("frontend_intel") or {}).get("auth_profile") or {}).get("whitelist_paths") or [])
         has_signal = (
             len(openapi_eps) >= 5
@@ -1358,9 +1371,12 @@ def synthesize_attack_paths(
         if sm_hints:
             score += 12
             signals.append(f"sourcemap_hints={len(sm_hints)}")
-        if sec_hints:
+        if high_sec_hints:
             score += 16
-            signals.append(f"js_secrets={len(sec_hints)}")
+            signals.append(f"js_secrets_high={len(high_sec_hints)}")
+        elif low_sec_hints:
+            score += 3
+            signals.append(f"js_secrets_low={len(low_sec_hints)}")
         if wl_paths:
             score += 8
             signals.append(f"auth_whitelist={len(wl_paths)}")
@@ -1369,7 +1385,7 @@ def synthesize_attack_paths(
             "id": f"ap:openapi_or_sourcemap_surface:{sid[:8]}:{sid[:8]}",
             "pattern": "openapi_or_sourcemap_surface",
             "title": "白盒暴露面（OpenAPI / SourceMap / JS 密钥 / 免鉴权白名单）",
-            "severity": "critical" if (sec_hints or score >= 85) else "high",
+            "severity": "critical" if (high_sec_hints or score >= 88) else "high",
             "score": score,
             "confidence": 86,
             "entry": _node_brief(sn),

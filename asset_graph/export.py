@@ -332,6 +332,44 @@ def _build_verification_hypotheses(
     return hyps[:5]
 
 
+def _compact_context_pack(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Shrink Schema v3.0 context_pack from ~13 KB down to ~2-3 KB for multi-target AI prompts."""
+    wb = ctx.get("frontend_whitebox_summary") or {}
+    eps = [
+        {"m": e.get("method", "ANY"), "p": e.get("path_template", ""), "q": list(e.get("param_names") or [])[:6]}
+        for e in (ctx.get("endpoints_sample") or [])[:12]
+    ]
+    fi = ctx.get("frontend_intel") or {}
+    env_keys = sorted((fi.get("env_config_map") or {}).keys())[:15]
+    sec_brief = [
+        {"kind": h.get("kind"), "severity": h.get("severity"), "snippet": str(h.get("snippet") or "")[:90]}
+        for h in (ctx.get("js_secret_hints") or [])[:6]
+        if isinstance(h, dict)
+    ]
+    return {
+        "schema_version": "3.0-compact",
+        "liveness_tier": ctx.get("liveness_tier"),
+        "status_class": ctx.get("status_class"),
+        "asset_category": ctx.get("asset_category"),
+        "side_tag": ctx.get("side_tag"),
+        "auth_scheme": ctx.get("auth_scheme"),
+        "priority_score": ctx.get("priority_score"),
+        "priority_reasons": list(ctx.get("priority_reasons") or [])[:6],
+        "tech": list(ctx.get("tech") or [])[:8],
+        "allow_methods": list(ctx.get("allow_methods") or [])[:8],
+        "cors_risk_hint": ctx.get("cors_risk_hint", ""),
+        "verified_origins": list(ctx.get("verified_origins") or [])[:5],
+        "whitelist_paths": list(wb.get("whitelist_paths") or [])[:10],
+        "env_config_keys": env_keys,
+        "sourcemap_comment_hints": list(ctx.get("sourcemap_comment_hints") or [])[:6],
+        "js_secret_hints": sec_brief,
+        "version_coexistence": list(ctx.get("version_coexistence") or [])[:5],
+        "endpoints_top": eps,
+        "c_b_peers": list(ctx.get("c_b_linked_peers") or [])[:5],
+        "env_peers": list(ctx.get("env_pair_peers") or [])[:5],
+    }
+
+
 def build_ai_handoff_bundle(
     store: SQLiteAssetStore,
     project: str,
@@ -340,6 +378,7 @@ def build_ai_handoff_bundle(
     min_score: int = 0,
     pattern: str | None = None,
     exclude_false_positive: bool = True,
+    compact: bool = False,
 ) -> dict[str, Any]:
     """Build Schema v3.1 live AI/loop_pentest handoff bundle ranked by attack paths + context packs."""
     from .correlate import compute_expansion_funnel, synthesize_attack_paths
@@ -441,7 +480,7 @@ def build_ai_handoff_bundle(
                 "internal_dns_leaks": [s for s in (ap.get("signals") or []) if "dns_leak" in s or "sample=" in s][:5],
             },
             "feedback_endpoint": f"/api/v1/nodes/{en['id']}/verification-feedback",
-            "context_pack": ctx,
+            "context_pack": _compact_context_pack(ctx) if compact else ctx,
         })
         if len(targets) >= eff_limit:
             break
@@ -482,14 +521,15 @@ def build_ai_handoff_bundle(
                     "endpoint_count": len(svc_endpoints.get(sn["id"], [])),
                 },
                 "feedback_endpoint": f"/api/v1/nodes/{sn['id']}/verification-feedback",
-                "context_pack": ctx,
+                "context_pack": _compact_context_pack(ctx) if compact else ctx,
             })
             if len(targets) >= eff_limit:
                 break
 
     bundle = {
-        "schema_version": "3.1",
+        "schema_version": "3.1-compact" if compact else "3.1",
         "project": project,
+        "compact": bool(compact),
         "expansion_funnel": compute_expansion_funnel(store, project),
         "target_count": len(targets),
         "targets": targets,

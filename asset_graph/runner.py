@@ -1220,6 +1220,11 @@ class AssetGraphRunner:
             patch["meta_harvested_at"] = datetime.now(timezone.utc).isoformat()
             if mh["fetched_paths"]:
                 patch["meta_fetched_paths"] = mh["fetched_paths"]
+            if mh.get("env_config_map"):
+                patch["frontend_intel"] = _merge_frontend_intel(
+                    ex_props.get("frontend_intel"),
+                    {"env_config_map": dict(mh["env_config_map"])},
+                )
             if mh["sso_issuer"]:
                 self._add_clue(svc_id, ClueType.SSO_SUBSYSTEM, mh["sso_issuer"], ev_ref, depth)
             for em in mh["emails"]:

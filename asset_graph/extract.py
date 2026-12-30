@@ -45,6 +45,11 @@ _REACT_ROUTE_RE = re.compile(r"""<Route\b[^>]{0,160}\bpath\s*=\s*['"](/[A-Za-z0-
 _TOKEN_STORAGE_RE = re.compile(r"\b(localStorage|sessionStorage|document\.cookie|wx\.getStorageSync|uni\.getStorageSync)\b")
 _TOKEN_HEADER_RE = re.compile(r"""['"](Authorization|X-Token|X-Access-Token|X-Auth-Token|Token|Satoken)['"]\s*[:=]""", re.IGNORECASE)
 _ENV_CONFIG_RE = re.compile(r"""\b((?:VUE_APP|VITE|REACT_APP|NEXT_PUBLIC|NUXT_PUBLIC)_[A-Z0-9_]{2,48})\s*[:=]\s*['"]([^'"]{1,200})['"]""")
+_WINDOW_ENV_BLOCK_RE = re.compile(
+    r"""window\.(?:__?env__?|ENV|__ENV__|__RUNTIME_CONFIG__|__APP_CONFIG__|config)\s*=\s*(\{[^{}]{1,8000}\})""",
+    re.IGNORECASE,
+)
+_KV_ENTRY_RE = re.compile(r"""['"]?([A-Za-z_][A-Za-z0-9_]{1,48})['"]?\s*[:=]\s*['"]([^'"]{1,200})['"]""")
 _ERR_CODE_DICT_RE = re.compile(r"""['"]?(\d{4,6})['"]?\s*:\s*['"]([^'"]{2,120})['"]""")
 _ERR_MSG_OBJ_RE = re.compile(r"""\bcode\s*:\s*['"]?(\d{4,6})['"]?\s*,\s*(?:msg|message)\s*:\s*['"]([^'"]{2,120})['"]""")
 _CALLBACK_PARAM_RE = re.compile(r"\b(redirect_uri|callbackUrl|callback_url|notifyUrl|notify_url|returnUrl|return_url|next_url|redirectUrl)\b")
@@ -527,6 +532,14 @@ def extract_js_clues(base_service_url: str, js_text: str, *, js_url: str = "") -
                 env_config_map[k] = "[REDACTED]"
             else:
                 env_config_map[k] = redact_secrets(v)
+        for blk in _WINDOW_ENV_BLOCK_RE.findall(win):
+            for k, v in _KV_ENTRY_RE.findall(blk):
+                if len(env_config_map) >= 40:
+                    break
+                if _SECRET_ENV_KEY_RE.search(k):
+                    env_config_map[k] = "[REDACTED]"
+                else:
+                    env_config_map[k] = redact_secrets(v)
 
     err_dict_seen: dict[str, str] = {}
     for win in scan_windows:

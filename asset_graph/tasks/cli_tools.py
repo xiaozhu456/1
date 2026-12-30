@@ -51,6 +51,7 @@ def cli_tool_task(
         store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary="project not found")
         return {"error": "project_not_found"}
 
+    proxy_url = str((proj.get("policy_json") or {}).get("proxy_url") or "").strip() or None
     guard = AssetScopeGuard(_scope_from_project(proj))
     store.update_scan_run(run_id, status=ScanStatus.RUNNING, started_at=datetime.now(timezone.utc).isoformat())
     max_qps = max(1, int(proj.get("max_qps") or 5))
@@ -61,7 +62,7 @@ def cli_tool_task(
             base = normalize_domain(target)
             if not base:
                 raise ValueError("subfinder requires a valid domain target")
-            res = run_subfinder(base, rate_limit=max_qps, timeout=int(opts.get("timeout") or 120))
+            res = run_subfinder(base, rate_limit=max_qps, timeout=int(opts.get("timeout") or 120), proxy_url=proxy_url)
             new_in_scope: list[str] = []
             for h in res["hits"]:
                 dom = normalize_domain(h["domain"])
@@ -167,7 +168,7 @@ def cli_tool_task(
                     if n.get("in_scope") and n.get("liveness_tier") in ("biz_alive", "auth_gated")
                 ][:15]
             seed_urls = [u for u in seed_urls if guard.classify_url(u) == ScopeStatus.IN_SCOPE]
-            res = run_katana(seed_urls, depth=int(opts.get("depth") or 2), rate_limit=max_qps, timeout=int(opts.get("timeout") or 180))
+            res = run_katana(seed_urls, depth=int(opts.get("depth") or 2), rate_limit=max_qps, timeout=int(opts.get("timeout") or 180), proxy_url=proxy_url)
             js_added = 0
             ep_added = 0
             new_svcs: list[str] = []
@@ -430,6 +431,7 @@ def cli_tool_task(
                 timeout=int(opts.get("timeout") or 120),
                 resolver=resolver,
                 allow_private_ips=bool(proj.get("allow_private_ips")),
+                proxy_url=proxy_url,
             )
             for h in res["hits"]:
                 st = guard.classify_url(h["service_url"])
