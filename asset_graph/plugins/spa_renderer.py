@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import os
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
@@ -291,10 +293,16 @@ def render_spa_page(
 
     screenshot_b64 = ""
     with playwright_factory() as pw:
-        browser = pw.chromium.launch(
-            headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
-        )
+        launch_kwargs: dict[str, Any] = {
+            "headless": True,
+            "args": ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+        }
+        exec_cand = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH", "").strip()
+        if not exec_cand and Path("/usr/bin/chromium").exists():
+            exec_cand = "/usr/bin/chromium"
+        if exec_cand:
+            launch_kwargs["executable_path"] = exec_cand
+        browser = pw.chromium.launch(**launch_kwargs)
         try:
             ctx_kwargs: dict[str, Any] = {
                 "viewport": {"width": 800, "height": 500},
