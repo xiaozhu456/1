@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..guardrail import redact_secrets
 from ..models import (
     AssetCategory,
     AuthScheme,
@@ -102,7 +103,7 @@ def _node_dict(n: Node, project_name: str = "") -> dict[str, Any]:
         "display_label": n.display_label,
         "protocol": n.protocol,
         "in_scope": bool(n.in_scope),
-        "scope_status": ScopeStatus.IN_SCOPE.value if n.in_scope else ScopeStatus.OUT_OF_SCOPE_CLUE.value,
+        "scope_status": str(n.scope_status or (ScopeStatus.IN_SCOPE.value if n.in_scope else ScopeStatus.OUT_OF_SCOPE_CLUE.value)),
         "lifecycle": n.lifecycle,
         "triage_status": n.triage_status,
         "liveness_tier": n.liveness_tier,
@@ -543,6 +544,7 @@ class PGAssetStore:
                 )
             ).scalars().all()
             nodes = s.execute(select(Node).where(Node.project_id == pid)).scalars().all()
+            suppressed_ids: set[uuid.UUID] = set()
             for r in rules:
                 mj = dict(r.match_json or {})
                 hits = 0
@@ -550,10 +552,16 @@ class PGAssetStore:
                     if not self._node_matches_suppression(n, mj):
                         continue
                     hits += 1
-                    if r.action == "hide_in_default" and n.lifecycle != NodeLifecycle.SUPPRESSED.value:
-                        n.lifecycle = NodeLifecycle.SUPPRESSED.value
+                    if r.action == "hide_in_default":
+                        suppressed_ids.add(n.id)
+                        if n.lifecycle != NodeLifecycle.SUPPRESSED.value:
+                            n.lifecycle = NodeLifecycle.SUPPRESSED.value
                 r.hit_count = hits
                 total_hits += hits
+            # Re-activate nodes that were previously suppressed by rules that are now disabled/deleted
+            for n in nodes:
+                if n.lifecycle == NodeLifecycle.SUPPRESSED.value and n.id not in suppressed_ids:
+                    n.lifecycle = NodeLifecycle.ACTIVE.value if n.last_probed_at is not None else NodeLifecycle.NEW.value
             s.commit()
         return total_hits
 
@@ -636,7 +644,7 @@ class PGAssetStore:
             if requests_used is not None:
                 r.requests_used = int(requests_used)
             if error_summary is not None:
-                r.error_summary = error_summary
+                r.error_summary = redact_secrets(error_summary)
             if started_at is not None:
                 r.started_at = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
             if finished_at is not None:
@@ -890,6 +898,7 @@ class PGAssetStore:
                     display_label=display_label or canonical_key,
                     protocol=inferred_proto,
                     in_scope=(scope_status == ScopeStatus.IN_SCOPE) if scope_status is not None else False,
+                    scope_status=(scope_status or ScopeStatus.OUT_OF_SCOPE_CLUE).value,
                     lifecycle=(lifecycle or NodeLifecycle.NEW).value,
                     triage_status=(triage_status or TriageStatus.UNTRIAGED).value,
                     liveness_tier=(liveness_tier or LivenessTier.UNKNOWN).value,
@@ -921,6 +930,7 @@ class PGAssetStore:
                 n.protocol = protocol
             if scope_status is not None:
                 n.in_scope = scope_status == ScopeStatus.IN_SCOPE
+                n.scope_status = scope_status.value
             if lifecycle is not None:
                 n.lifecycle = lifecycle.value
             if triage_status is not None:

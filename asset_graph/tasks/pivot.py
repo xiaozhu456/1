@@ -138,10 +138,17 @@ def pivot_mapping_task(
                 new_in_scope.append(enqueue_url)
         queued_run_id: str | None = None
         if auto_enqueue and new_in_scope:
-            queued_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="import")
-            for u in dict.fromkeys(new_in_scope):
-                store.enqueue_frontier(project_id, queued_run_id, "service", u, depth=0, priority=7, source_ref=f"{plugin_key}:{query[:40]}", trigger_reason="mapping_auto_enqueue")
-            run_scan_task.delay(queued_run_id, project_id, "incremental")
+            batch = list(dict.fromkeys(new_in_scope))[:100]
+            can_enqueue = True
+            try:
+                can_enqueue = bool(get_redis().set(f"ag:autoprobe:{project_id}:{plugin_key}", "1", nx=True, ex=60))
+            except Exception:
+                pass
+            if can_enqueue:
+                queued_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="import")
+                for u in batch:
+                    store.enqueue_frontier(project_id, queued_run_id, "service", u, depth=0, priority=7, source_ref=f"{plugin_key}:{query[:40]}", trigger_reason="mapping_auto_enqueue")
+                run_scan_task.delay(queued_run_id, project_id, "incremental")
         if hits:
             recorrelate_task.delay(project_id)
         stats = {"plugin": plugin_key, "query": query, "hits": len(hits), "added": added, "new_in_scope": len(new_in_scope), "queued_run_id": queued_run_id}
@@ -149,9 +156,10 @@ def pivot_mapping_task(
             store.update_scan_run(run_id, status=ScanStatus.COMPLETED, finished_at=datetime.now(timezone.utc).isoformat(), stats=stats)
         return stats
     except Exception as exc:
+        err_msg = redact_secrets(f"{type(exc).__name__}: {exc}")
         if run_id:
-            store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary=f"{type(exc).__name__}: {exc}")
-        return {"plugin_key": plugin_key, "error": str(exc)}
+            store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary=err_msg[:500])
+        return {"plugin_key": plugin_key, "error": err_msg[:300]}
 
 
 @celery_app.task(name="asset_graph.worker.multi_mapping_task")
@@ -257,10 +265,17 @@ def multi_mapping_task(
             new_in_scope.append(enqueue_url)
     queued_run_id: str | None = None
     if auto_enqueue and new_in_scope:
-        queued_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="import")
-        for u in dict.fromkeys(new_in_scope):
-            store.enqueue_frontier(project_id, queued_run_id, "service", u, depth=0, priority=7, source_ref=f"multi_mapping:{intent_type}", trigger_reason="mapping_auto_enqueue")
-        run_scan_task.delay(queued_run_id, project_id, "incremental")
+        batch = list(dict.fromkeys(new_in_scope))[:100]
+        can_enqueue = True
+        try:
+            can_enqueue = bool(get_redis().set(f"ag:autoprobe:{project_id}:multi_mapping", "1", nx=True, ex=60))
+        except Exception:
+            pass
+        if can_enqueue:
+            queued_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="import")
+            for u in batch:
+                store.enqueue_frontier(project_id, queued_run_id, "service", u, depth=0, priority=7, source_ref=f"multi_mapping:{intent_type}", trigger_reason="mapping_auto_enqueue")
+            run_scan_task.delay(queued_run_id, project_id, "incremental")
     if merged:
         recorrelate_task.delay(project_id)
     any_ok = any(not v["error"] for v in per_engine.values())

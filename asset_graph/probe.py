@@ -685,10 +685,43 @@ def run_baseline_probes(
     return BaselineMode.DYNAMIC_404, responses, "", host_probe
 
 
+_HTTP_BANNER_RE = re.compile(r"(?i)^HTTP/\d\.\d\s+(\d{3})\b([^\r\n]*)")
+_HTTP_SERVER_HDR_RE = re.compile(r"(?im)^server:\s*([^\r\n]+)")
+
+
+def parse_http_banner(banner: str) -> dict[str, Any] | None:
+    """Parse raw HTTP response banner text to prevent HTTP/TLS services from being mislabeled as tcp_only."""
+    text = (banner or "").strip()
+    if not text:
+        return None
+    m = _HTTP_BANNER_RE.match(text)
+    if not m:
+        return None
+    code = int(m.group(1))
+    reason = m.group(2).strip()
+    low = text.lower()
+    requires_tls = (
+        "requires tls" in low
+        or "sent to https port" in low
+        or "plain http request was sent to https" in low
+    )
+    sm = _HTTP_SERVER_HDR_RE.search(text)
+    server = sm.group(1).strip()[:80] if sm else ""
+    return {
+        "is_http": True,
+        "status": code,
+        "reason": reason,
+        "requires_tls": requires_tls,
+        "server": server,
+    }
+
+
 def _extract_sso_subsystems(redirect_loc: str) -> list[dict[str, str]]:
     if not redirect_loc:
         return []
-    parts = urlsplit(redirect_loc)
+    parts = safe_urlsplit(redirect_loc)
+    if parts is None:
+        return []
     q = dict(parse_qsl(parts.query, keep_blank_values=False))
     found: list[dict[str, str]] = []
     for k in ("redirect_uri", "service", "callback", "return_url", "next"):
@@ -840,6 +873,89 @@ def classify_service(
             }
         if tcp_open and root_resp.error_kind in ("reset", "timeout", "tls_error"):
             binfo = tcp_banner_info or {}
+            banner_raw = str(binfo.get("banner") or "")
+            http_b = parse_http_banner(banner_raw) if (str(binfo.get("proto") or "") == "http" or banner_raw.upper().startswith("HTTP/")) else None
+            if http_b is not None:
+                code = int(http_b["status"])
+                srv = str(http_b.get("server") or "")
+                tech_list = [srv] if srv else ["http"]
+                if http_b["requires_tls"]:
+                    return {
+                        "liveness_tier": LivenessTier.HTTP_ERR_OR_BLANK,
+                        "http_substate": "tls_port_plain_http",
+                        "error_reason": "tls_port_plain_http",
+                        "http_status": code,
+                        "tcp_banner": banner_raw,
+                        "tcp_proto": "http",
+                        "block_layer": "none",
+                        "status_class": StatusClass.NON_HTTP,
+                        "scan_decision": ScanDecision.OBSERVE_ONLY,
+                        "asset_category": AssetCategory.UNKNOWN,
+                        "auth_scheme": AuthScheme.UNKNOWN,
+                        "tech": tech_list,
+                        "skeleton_hash": "",
+                        "error_page_hash": "",
+                        "title": "",
+                        "meta_generator": "",
+                        "static_assets": [],
+                        "header_sig": "",
+                        "custom_headers": [],
+                        "allow_methods": [],
+                        "sibling_paths": [],
+                        "error_shape_sig": "",
+                        "error_shape_deviation": False,
+                        "customization_evidence": [],
+                        "tech_surface_hints": [],
+                        "proxy_profile": {},
+                        "legacy_score": 0,
+                        "legacy_hints": [],
+                        "sso_subsystems": [],
+                        "rule_id": "banner_tls_port_plain_http",
+                    }
+                if 200 <= code < 300:
+                    tier, scls, sub, dec = LivenessTier.BIZ_ALIVE, StatusClass.OK_BIZ, "http_banner_ok", ScanDecision.OBSERVE_ONLY
+                elif code in (301, 302, 303, 307, 308):
+                    tier, scls, sub, dec = LivenessTier.BIZ_ALIVE, StatusClass.REDIRECT, "http_banner_redirect", ScanDecision.OBSERVE_ONLY
+                elif code == 403:
+                    tier, scls, sub, dec = LivenessTier.AUTH_GATED, StatusClass.APP_AUTH_403, "http_banner_auth", ScanDecision.FLAG_AUTH_SURFACE
+                elif code == 401:
+                    tier, scls, sub, dec = LivenessTier.AUTH_GATED, StatusClass.HTTP_4XX, "http_banner_auth", ScanDecision.FLAG_AUTH_SURFACE
+                elif code >= 500:
+                    tier, scls, sub, dec = LivenessTier.HTTP_ERR_OR_BLANK, StatusClass.SERVER_ERROR, "http_banner_5xx", ScanDecision.OBSERVE_ONLY
+                else:
+                    tier, scls, sub, dec = LivenessTier.HTTP_ERR_OR_BLANK, StatusClass.HTTP_4XX, "http_banner_4xx", ScanDecision.OBSERVE_ONLY
+                return {
+                    "liveness_tier": tier,
+                    "http_substate": sub,
+                    "error_reason": "",
+                    "http_status": code,
+                    "tcp_banner": banner_raw,
+                    "tcp_proto": "http",
+                    "block_layer": "none",
+                    "status_class": scls,
+                    "scan_decision": dec,
+                    "asset_category": AssetCategory.UNKNOWN,
+                    "auth_scheme": AuthScheme.UNKNOWN,
+                    "tech": tech_list,
+                    "skeleton_hash": "",
+                    "error_page_hash": "",
+                    "title": "",
+                    "meta_generator": "",
+                    "static_assets": [],
+                    "header_sig": "",
+                    "custom_headers": [],
+                    "allow_methods": [],
+                    "sibling_paths": [],
+                    "error_shape_sig": "",
+                    "error_shape_deviation": False,
+                    "customization_evidence": [],
+                    "tech_surface_hints": [],
+                    "proxy_profile": {},
+                    "legacy_score": 0,
+                    "legacy_hints": [],
+                    "sso_subsystems": [],
+                    "rule_id": f"http_banner_{code}",
+                }
             has_non_http_banner = bool(binfo.get("banner")) or str(binfo.get("proto") or "") not in ("", "non_http", "tls_only")
             if port in (80, 443) and not has_non_http_banner:
                 sub_map = {

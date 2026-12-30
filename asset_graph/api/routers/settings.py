@@ -36,8 +36,19 @@ def create_suppression(req: SuppressionReq, _user: dict[str, Any] = Depends(requ
 
 @router.delete("/api/v1/suppression-rules/{rid}")
 def delete_suppression(rid: str, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, bool]:
-    if not get_store().delete_suppression_rule(rid):
+    store = get_store()
+    target_pid: str | None = None
+    for r in store.list_suppression_rules():
+        if r["id"] == rid:
+            target_pid = r.get("project_id")
+            break
+    if not store.delete_suppression_rule(rid):
         raise HTTPException(status_code=404, detail="rule not found")
+    if target_pid:
+        store.apply_suppression_rules(target_pid)
+    else:
+        for p in store.list_projects():
+            store.apply_suppression_rules(p["id"])
     return {"ok": True}
 
 

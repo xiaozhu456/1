@@ -88,6 +88,7 @@ CREATE TABLE nodes (
     display_label        TEXT NOT NULL DEFAULT '',
     protocol             TEXT NOT NULL DEFAULT 'http' CHECK (protocol IN ('http','https','tcp','udp','na')),
     in_scope             BOOLEAN NOT NULL DEFAULT FALSE,
+    scope_status         TEXT NOT NULL DEFAULT 'out_of_scope_clue' CHECK (scope_status IN ('in_scope','out_of_scope_clue','denied')),
     lifecycle            TEXT NOT NULL DEFAULT 'new' CHECK (lifecycle IN ('new','active','stale','gone','suppressed')),
     triage_status        TEXT NOT NULL DEFAULT 'untriaged' CHECK (triage_status IN ('untriaged','watching','investigating','reported','ignored')),
     liveness_tier        TEXT NOT NULL DEFAULT 'unknown' CHECK (liveness_tier IN ('unknown','unreachable','tcp_only','http_err_or_blank','auth_gated','biz_alive')),

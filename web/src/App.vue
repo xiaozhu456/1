@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, getToken, setToken } from './api'
 import OverviewView from './views/OverviewView.vue'
@@ -23,6 +23,18 @@ const focusNodeId = ref('')
 
 const createDialog = ref(false)
 const newProj = ref({ name: '', description: '', allowed_hosts: '*', allow_private_ips: false, verify_tls: true })
+const newProjWwwTypo = computed(() =>
+  newProj.value.allowed_hosts
+    .split(/[,\n]+/)
+    .map((s) => s.trim())
+    .filter((s) => /^\*\.www\./i.test(s)),
+)
+function fixNewProjWwwTypo() {
+  newProj.value.allowed_hosts = newProj.value.allowed_hosts
+    .split(/([,\n]+)/)
+    .map((tok) => tok.trim().match(/^\*\.www\.(.+)$/i) ? `*.${tok.trim().slice(6)}` : tok)
+    .join('')
+}
 
 const pwdDialog = ref(false)
 const pwdSaving = ref(false)
@@ -265,6 +277,10 @@ onMounted(async () => {
         <el-form-item label="项目说明"><el-input v-model="newProj.description" placeholder="可选，记录目标背景或重点关注范围" /></el-form-item>
         <el-form-item label="允许范围">
           <el-input v-model="newProj.allowed_hosts" type="textarea" :rows="2" placeholder="* 表示放开全部，或填 *.example.com, api.example.net" />
+          <div v-if="newProjWwwTypo.length" style="margin-top:6px;padding:6px 10px;border-radius:6px;background:#fef3c7;color:#92400e;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span>检测到疑似误填前缀：<code class="mono">{{ newProjWwwTypo.join(', ') }}</code>（会漏掉主域子域名）</span>
+            <el-button size="small" type="warning" plain @click="fixNewProjWwwTypo">一键修正</el-button>
+          </div>
           <div style="font-size:11px;color:#64748b;margin-top:4px">默认 `*` 表示放开全部域名/IP、端口默认全端口（1–65535）；创建后可在系统配置里维护排除域名黑名单</div>
         </el-form-item>
         <el-form-item label="允许扫描私网 IP"><el-switch v-model="newProj.allow_private_ips" /> <span style="margin-left:8px;font-size:12px;color:#64748b">仅本地靶场或授权内网开启</span></el-form-item>

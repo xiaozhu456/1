@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ..guardrail import AssetScopeGuard
+from ..guardrail import AssetScopeGuard, redact_secrets
 from ..models import (
     ChangeSeverity,
     ChangeType,
@@ -268,7 +268,7 @@ def free_intel_task(
                         )
             if auto_enqueue and new_svcs:
                 queued_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="import")
-                for svc_url in dict.fromkeys(new_svcs):
+                for svc_url in list(dict.fromkeys(new_svcs))[:100]:
                     store.enqueue_frontier(project_id, queued_run_id, "service", svc_url, depth=0, priority=7, source_ref="shodan_internetdb", trigger_reason="internetdb_auto_enqueue")
                 run_scan_task.delay(queued_run_id, project_id, "incremental")
             if enriched > 0:
@@ -294,6 +294,7 @@ def free_intel_task(
             api_key = str((s_cfg.get("credentials_json") or {}).get("api_key") or "").strip()
             total_hits = 0
             new_in_scope: list[str] = []
+            new_svcs_urlscan: list[str] = []
             new_out_clues: list[str] = []
             hist_edges = 0
             for idx, base in enumerate(roots):
@@ -348,9 +349,12 @@ def free_intel_task(
                             )
                             if sc:
                                 added += 1
-            if auto_enqueue and new_in_scope:
+                                new_svcs_urlscan.append(svc_url)
+            if auto_enqueue and (new_in_scope or new_svcs_urlscan):
                 queued_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="import")
-                for dom in dict.fromkeys(new_in_scope):
+                for svc_url in list(dict.fromkeys(new_svcs_urlscan))[:100]:
+                    store.enqueue_frontier(project_id, queued_run_id, "service", svc_url, depth=0, priority=7, source_ref="urlscan", trigger_reason="urlscan_auto_enqueue")
+                for dom in list(dict.fromkeys(new_in_scope))[:60]:
                     store.enqueue_frontier(project_id, queued_run_id, "domain", dom, depth=0, priority=7, source_ref="urlscan", trigger_reason="urlscan_auto_enqueue")
                 run_scan_task.delay(queued_run_id, project_id, "incremental")
             if total_hits > 0:
@@ -431,5 +435,6 @@ def free_intel_task(
         store.update_scan_run(run_id, status=ScanStatus.COMPLETED, finished_at=datetime.now(timezone.utc).isoformat(), stats=stats)
         return stats
     except Exception as exc:
-        store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary=f"{type(exc).__name__}: {exc}")
-        return {"source": src, "error": str(exc)}
+        err_msg = redact_secrets(f"{type(exc).__name__}: {exc}")
+        store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary=err_msg[:500])
+        return {"source": src, "error": err_msg[:300]}

@@ -691,8 +691,28 @@ class AssetGraphRunner:
                 self.store.upsert_edge(project, src_id, ip_id, EdgeRel.RESOLVES_TO, "probe_dns", f"dns:{host_or_ip}")
             if not self.guard.is_ip_connect_allowed(ip):
                 # Preserve internal/SSRF-blocked IP + RESOLVES_TO topology clue,
-                # but do not spawn unreachable HTTP/HTTPS service nodes for it.
+                # record internal DNS leak clue, and do not spawn unreachable HTTP/HTTPS service nodes for it.
                 private_ips.append(ip)
+                if not is_ip:
+                    leak_val = f"dns_leak:{host_or_ip}->{ip}"
+                    ckey = normalize_clue_key(ClueType.INTERNAL_TOPOLOGY, leak_val)
+                    clue_id, _ = self.store.upsert_node(
+                        project,
+                        NodeKind.CLUE,
+                        ckey,
+                        scope_status=ScopeStatus.IN_SCOPE,
+                        source="probe_dns",
+                        discovered_from_id=src_id,
+                        expansion_depth=depth + 1,
+                        props_patch={
+                            "clue_type": ClueType.INTERNAL_TOPOLOGY.value,
+                            "value": leak_val,
+                            "host": host_or_ip,
+                            "internal_ip": ip,
+                            "env_tag": infer_env_tag(host_or_ip),
+                        },
+                    )
+                    self.store.upsert_edge(project, src_id, clue_id, EdgeRel.DISCOVERED_BY_CLUE, "probe_dns", f"dns_leak:{host_or_ip}")
                 continue
             connectable_ips.append(ip)
             for scheme in self.default_schemes:
@@ -958,6 +978,7 @@ class AssetGraphRunner:
         props_patch: dict[str, Any] = {
             "host": host,
             "port": port,
+            "http_status": cls.get("http_status") if cls.get("http_status") is not None else root_resp.status,
             "http_status": root_resp.status,
             "content_type": root_resp.content_type,
             "body_len": len(root_resp.body),
@@ -1023,6 +1044,15 @@ class AssetGraphRunner:
                 f"Console/edge service exposed: {svc_key} ({cls['asset_category'].value})",
                 {"asset_category": cls["asset_category"].value, "tech": cls["tech"]},
             )
+        if svc_key.startswith("http://") and cls.get("http_substate") == "tls_port_plain_http":
+            https_key, _, _, _ = normalize_service_url(f"https://{host}:{port}")
+            if https_key and self.guard.classify_url(https_key) == ScopeStatus.IN_SCOPE:
+                existing_https = self.store.get_node_by_key(project, NodeKind.SERVICE, https_key)
+                if existing_https is None or existing_https.get("liveness_tier") == LivenessTier.UNKNOWN.value:
+                    self.store.enqueue_frontier(
+                        project, run_id, "service", https_key, depth=depth, priority=8,
+                        source_ref=f"tls_upgrade:{svc_key}", trigger_reason="tls_port_upgrade",
+                    )
         if (
             bool(self.config.policy_json.get("enable_console_harvest", True))
             and cls["tech"]

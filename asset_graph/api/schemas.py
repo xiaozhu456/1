@@ -59,14 +59,14 @@ class ClusterMergeReq(BaseModel):
 class PivotReq(BaseModel):
     plugin_key: str = "mapping_fofa"
     query: str
-    auto_enqueue: bool = False
+    auto_enqueue: bool = True
 
 
 class MultiMappingReq(BaseModel):
     plugins: list[str] = Field(default_factory=list)
     intent_type: str = "domain"
     value: str = ""
-    auto_enqueue: bool = False
+    auto_enqueue: bool = True
 
 
 class RunTriggerReq(BaseModel):
@@ -109,7 +109,7 @@ class CliToolRunReq(BaseModel):
 class FreeIntelRunReq(BaseModel):
     source: str
     target: str = ""
-    auto_enqueue: bool = False
+    auto_enqueue: bool = True
 
 
 class RulesUpdateReq(BaseModel):

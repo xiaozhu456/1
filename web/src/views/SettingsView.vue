@@ -90,6 +90,21 @@ function applyPortPreset(preset: number[]) {
   syncPortsText()
 }
 
+const wwwTypoHosts = computed(() =>
+  ((proj.value?.allowed_hosts || []) as string[]).filter((s) => /^\*\.www\./i.test(String(s || '').trim())),
+)
+const webhookDisabled = computed(() => {
+  const wh = sources.value.find((s: any) => s.plugin_key === 'webhook_generic')
+  return !wh || !wh.enabled
+})
+function fixWwwTypoHosts() {
+  if (!proj.value) return
+  proj.value.allowed_hosts = ((proj.value.allowed_hosts || []) as string[]).map((h) => {
+    const t = String(h || '').trim()
+    return /^\*\.www\./i.test(t) ? `*.${t.slice(6)}` : t
+  })
+}
+
 function allowAllHosts() {
   if (!proj.value) return
   proj.value.allowed_hosts = ['*']
@@ -360,6 +375,10 @@ function isKeyPlugin(key: string) {
           <el-form-item label="允许扫描域名">
             <div style="width:100%">
               <el-select v-model="proj.allowed_hosts" multiple filterable allow-create default-first-option style="width:100%" placeholder="填 * 表示放开全部域名/IP，或输入如 *.example.com 回车" />
+              <div v-if="wwwTypoHosts.length" style="margin-top:6px;padding:6px 10px;border-radius:6px;background:#fef3c7;color:#92400e;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <span>检测到疑似误填：<code class="mono">{{ wwwTypoHosts.join(', ') }}</code>，建议改为根域泛匹配以免漏掉子域名</span>
+                <el-button size="small" type="warning" plain @click="fixWwwTypoHosts">一键修正</el-button>
+              </div>
               <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                 <el-button size="small" type="primary" plain @click="allowAllHosts">放开全部 (*)</el-button>
                 <span style="font-size:12px;color:#64748b">填 <code class="mono">*</code> 表示放开全部，仅受下方「排除域名黑名单」限制</span>
@@ -394,6 +413,10 @@ function isKeyPlugin(key: string) {
           <el-form-item label="定时巡检 (Cron)">
             <div style="width:100%">
               <el-input v-model="proj.schedule_cron" placeholder="留空表示仅手动运行，例如 0 2 * * *" />
+              <div v-if="proj.schedule_cron && webhookDisabled" style="margin-top:6px;padding:6px 10px;border-radius:6px;background:#eff6ff;color:#1e40af;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <span>已配置定时巡检，但 <code class="mono">webhook_generic</code> 尚未启用，变更不会推送告警</span>
+                <el-button size="small" type="primary" plain @click="tab = 'sources'">去启用</el-button>
+              </div>
               <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap">
                 <el-button size="small" @click="applyCronPreset('0 2 * * *')">每天凌晨 2 点 (UTC)</el-button>
                 <el-button size="small" @click="applyCronPreset('0 */12 * * *')">每 12 小时</el-button>

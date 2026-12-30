@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..guardrail import is_permanent_blocked_ip, unwrap_ip
 from ..models import DEFAULT_ALLOWED_PORTS, normalize_domain, normalize_ip, normalize_js_url, normalize_service_url
 from ..probe import is_fake_ip
 
@@ -49,16 +50,13 @@ def detect_cli_tools(tool_dir: str | None = None) -> dict[str, dict[str, Any]]:
 
 
 def _is_forbidden_ip(ip_str: str) -> bool:
-    norm = normalize_ip(ip_str)
-    if not norm:
+    addr = unwrap_ip(ip_str)
+    if addr is None:
         return True
-    if norm == _META_IP or is_fake_ip(norm):
+    norm = str(addr)
+    if is_permanent_blocked_ip(norm) or is_fake_ip(norm):
         return True
-    try:
-        addr = ipaddress.ip_address(norm)
-        if addr.is_link_local or addr.is_multicast or addr.is_unspecified:
-            return True
-    except ValueError:
+    if addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified:
         return True
     return False
 

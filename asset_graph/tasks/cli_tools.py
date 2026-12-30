@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from ..guardrail import AssetScopeGuard
+from ..guardrail import AssetScopeGuard, redact_secrets
 from ..models import (
     AssetCategory,
     EdgeRel,
@@ -143,7 +143,7 @@ def cli_tool_task(
                         new_svcs.append(h["service_url"])
             if auto_enqueue and new_svcs:
                 queued_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="import")
-                for svc_url in dict.fromkeys(new_svcs):
+                for svc_url in list(dict.fromkeys(new_svcs))[:100]:
                     store.enqueue_frontier(project_id, queued_run_id, "service", svc_url, depth=0, priority=8, source_ref=f"naabu:{ports}", trigger_reason="naabu_auto_enqueue")
                 run_scan_task.delay(queued_run_id, project_id, "incremental")
             fpx_targets = list(dict.fromkeys(
@@ -461,5 +461,6 @@ def cli_tool_task(
         store.update_scan_run(run_id, status=ScanStatus.COMPLETED, finished_at=datetime.now(timezone.utc).isoformat(), stats=stats)
         return stats
     except Exception as exc:
-        store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary=f"{type(exc).__name__}: {exc}")
-        return {"tool": tool, "error": str(exc)}
+        err_msg = redact_secrets(f"{type(exc).__name__}: {exc}")
+        store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary=err_msg[:500])
+        return {"tool": tool, "error": err_msg[:300]}

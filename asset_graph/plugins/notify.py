@@ -35,13 +35,15 @@ def in_quiet_hours_utc(quiet_hours_utc: str | None, now: datetime | None = None)
 
 
 def _is_forbidden_ip_obj(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
     return bool(
         addr.is_loopback
         or addr.is_link_local
         or addr.is_multicast
         or addr.is_unspecified
         or addr.is_reserved
-        or str(addr) == "169.254.169.254"
+        or str(addr) in ("169.254.169.254", "169.254.170.2", "100.100.100.200", "fd00:ec2::254")
     )
 
 

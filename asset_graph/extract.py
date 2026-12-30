@@ -15,6 +15,13 @@ from .guardrail import redact_secrets
 from .models import infer_env_tag, is_b_side_host, normalize_endpoint_key, normalize_js_url, normalize_service_url, safe_urlsplit
 
 _B_SIDE_KEYWORDS = ("/admin", "/manage", "/console", "/backend", "/ops/", "/boss/")
+
+
+def _safe_urljoin(base: str, ref: str) -> str:
+    try:
+        return urljoin(base, ref)
+    except ValueError:
+        return ""
 _AUTH_FIELD_RE = re.compile(r"\b(?:isAdmin|userType|roleName|userRole|permissionList|permissions|role_id|authorities|scopes)\b")
 _SOURCEMAP_RE = re.compile(r"//[#@]\s*sourceMappingURL=([^\s\"'<>]{1,200})")
 _ERROR_PKG_RE = re.compile(r"\b(?:com|org|cn|net|io)\.[a-z][a-z0-9_]{2,20}\.[a-z][a-z0-9_]{1,24}\.[A-Za-z][A-Za-z0-9_]{2,32}\b")
@@ -160,28 +167,33 @@ class _AssetHtmlParser(HTMLParser):
         if tl == "div" and amap.get("id", "").lower() in ("app", "root", "__nuxt"):
             self.has_spa_root = True
         elif tl == "micro-app" and amap.get("url"):
-            self.microapps.append(urljoin(self.base_url, amap["url"]))
-            self.is_microapp_entry = True
-        elif tl == "script" and amap.get("src"):
-            src = urljoin(self.base_url, amap["src"])
-            self.scripts.append(src)
-            if "remoteentry.js" in src.lower():
+            u = _safe_urljoin(self.base_url, amap["url"])
+            if u:
+                self.microapps.append(u)
                 self.is_microapp_entry = True
+        elif tl == "script" and amap.get("src"):
+            src = _safe_urljoin(self.base_url, amap["src"])
+            if src:
+                self.scripts.append(src)
+                if "remoteentry.js" in src.lower():
+                    self.is_microapp_entry = True
         elif tl == "meta" and amap.get("name", "").lower() in ("author", "copyright", "application-name") and amap.get("content"):
             val = amap["content"].strip()[:80]
             if val and val not in self.owner_hints:
                 self.owner_hints.append(val)
         elif tl == "link" and amap.get("href"):
             rel = amap.get("rel", "").lower()
-            resolved = urljoin(self.base_url, amap["href"])
-            if "modulepreload" in rel or ("preload" in rel and amap.get("as", "").lower() == "script"):
+            resolved = _safe_urljoin(self.base_url, amap["href"])
+            if resolved and ("modulepreload" in rel or ("preload" in rel and amap.get("as", "").lower() == "script")):
                 self.chunks.append(resolved)
         elif tl == "a" and amap.get("href"):
             href = amap["href"]
             if href and not href.startswith(("#", "javascript:", "mailto:")):
-                self.links.append(urljoin(self.base_url, href))
+                resolved = _safe_urljoin(self.base_url, href)
+                if resolved:
+                    self.links.append(resolved)
         elif tl == "form":
-            action = urljoin(self.base_url, amap.get("action") or self.base_url)
+            action = _safe_urljoin(self.base_url, amap.get("action") or self.base_url) or self.base_url
             self._current_form = action
             self.forms.setdefault(action, set())
         elif tl in ("input", "select", "textarea"):
@@ -202,8 +214,8 @@ def extract_html_clues(base_url: str, html_text: str) -> HtmlClues:
     chunks = list(dict.fromkeys(normalize_js_url(u) for u in parser.chunks if normalize_js_url(u)))
     microapps = list(dict.fromkeys(parser.microapps))
     for mu in _MICROAPP_TAG_RE.findall(html_text):
-        resolved = urljoin(base_url, mu)
-        if resolved not in microapps:
+        resolved = _safe_urljoin(base_url, mu)
+        if resolved and resolved not in microapps:
             microapps.append(resolved)
     forms = [(act, sorted(params)) for act, params in parser.forms.items()]
     html_emails = _filter_owner_emails(_OWNER_EMAIL_RE.findall(html_text[:131072]))
@@ -454,7 +466,8 @@ def extract_js_clues(base_service_url: str, js_text: str, *, js_url: str = "") -
             continue
 
         if s.startswith(("/", "./")) and s.split("?", 1)[0].endswith(".js"):
-            norm_chunk = normalize_js_url(urljoin(base_service_url + "/", s))
+            joined = _safe_urljoin(base_service_url + "/", s)
+            norm_chunk = normalize_js_url(joined) if joined else ""
             if norm_chunk:
                 chunks.add(norm_chunk)
             continue
@@ -470,13 +483,18 @@ def extract_js_clues(base_service_url: str, js_text: str, *, js_url: str = "") -
     microapps: set[str] = set()
     is_micro = bool(re.search(r"\b(?:registerMicroApps|single-spa|wujie|__POWERED_BY_QIANKUN__)\b", scan_slice))
     for entry in _QIANKUN_ENTRY_RE.findall(scan_slice):
-        microapps.add(urljoin(base_service_url + "/", entry))
-        is_micro = True
+        joined = _safe_urljoin(base_service_url + "/", entry)
+        if joined:
+            microapps.add(joined)
+            is_micro = True
     for re_url in _REMOTE_ENTRY_RE.findall(scan_slice):
-        full = urljoin(base_service_url + "/", re_url)
-        microapps.add(full)
-        chunks.add(normalize_js_url(full))
-        is_micro = True
+        full = _safe_urljoin(base_service_url + "/", re_url)
+        if full:
+            microapps.add(full)
+            njs = normalize_js_url(full)
+            if njs:
+                chunks.add(njs)
+            is_micro = True
     result.microapp_urls = sorted(microapps)
     result.is_microapp_entry = is_micro
 
@@ -553,8 +571,8 @@ def extract_js_clues(base_service_url: str, js_text: str, *, js_url: str = "") -
         if m_chk.startswith(("http://", "https://")):
             cand = m_chk
         else:
-            cand = urljoin(chunk_base, m_chk)
-        if not _VENDOR_JS_URL_RE.search(cand):
+            cand = _safe_urljoin(chunk_base, m_chk)
+        if cand and not _VENDOR_JS_URL_RE.search(cand):
             chunks.add(cand)
         if len(chunks) >= 60:
             break

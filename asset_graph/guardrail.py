@@ -16,6 +16,8 @@ from .models import ScopeConfig, ScopeStatus, normalize_domain, normalize_ip, sa
 # Permanently blocked regardless of allow_private_ips (cloud metadata endpoints).
 _PERMANENT_BLOCK_NETS = (
     ipaddress.ip_network("169.254.169.254/32"),
+    ipaddress.ip_network("169.254.170.2/32"),
+    ipaddress.ip_network("100.100.100.200/32"),
     ipaddress.ip_network("fd00:ec2::254/128"),
 )
 
@@ -61,14 +63,15 @@ SENSITIVE_HEADER_NAMES = {
 _SECRET_PATTERNS = (
     re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._\-+/=]{8,}"),
     re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{5,}"),
-    re.compile(r'(?i)(["\']?(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|passwd|client[_-]?secret|private[_-]?key)["\']?\s*[:=]\s*["\']?)([^"\'\s,&;}\]]{4,})'),
+    re.compile(r'(?i)(["\']?(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|secret|password|passwd|client[_-]?secret|private[_-]?key)["\']?\s*[:=]\s*["\']?)([^"\'\s,&;}\]]{4,})'),
     re.compile(r"(?i)\b(cookie|set-cookie)\s*:\s*[^\r\n]+"),
     re.compile(r"\b(?:AKIA[0-9A-Z]{16}|sk_(?:live|test)_[A-Za-z0-9]{10,}|ghp_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_\-]{16,}|xox[baprs]-[A-Za-z0-9\-]{10,})\b"),
+    re.compile(r"""(?i)([?&](?:api[_-]?key|apikey|key|token|access[_-]?token|auth[_-]?token|secret|password|passwd|pass|sig|x-api-key)=)([^&#\s'"`]+)"""),
 )
 
 
 def redact_secrets(text: str) -> str:
-    """Replace credentials, cookies, JWTs, and common secrets with `[REDACTED]`."""
+    """Replace credentials, cookies, JWTs, URL query secrets, and common secrets with `[REDACTED]`."""
     if not text:
         return text
     out = _SECRET_PATTERNS[0].sub(r"\1[REDACTED]", text)
@@ -76,7 +79,30 @@ def redact_secrets(text: str) -> str:
     out = _SECRET_PATTERNS[2].sub(r"\1[REDACTED]", out)
     out = _SECRET_PATTERNS[3].sub(r"\1: [REDACTED]", out)
     out = _SECRET_PATTERNS[4].sub("[REDACTED_AWS_KEY]", out)
+    out = _SECRET_PATTERNS[5].sub(r"\1[REDACTED]", out)
     return out
+
+
+def unwrap_ip(raw_ip: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse an IP string and unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:169.254.169.254)."""
+    ip_norm = normalize_ip(raw_ip)
+    if not ip_norm:
+        return None
+    try:
+        addr = ipaddress.ip_address(ip_norm)
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    return addr
+
+
+def is_permanent_blocked_ip(raw_ip: str) -> bool:
+    """Return True if raw_ip (including IPv4-mapped IPv6) hits cloud metadata endpoints."""
+    addr = unwrap_ip(raw_ip)
+    if addr is None:
+        return True
+    return any(addr in net for net in _PERMANENT_BLOCK_NETS)
 
 
 def redact_headers(headers: dict[str, str]) -> dict[str, str]:
@@ -209,10 +235,10 @@ class AssetScopeGuard:
         return ScopeStatus.OUT_OF_SCOPE_CLUE
 
     def classify_ip(self, raw_ip: str) -> ScopeStatus:
-        ip_norm = normalize_ip(raw_ip)
-        if not ip_norm:
+        addr = unwrap_ip(raw_ip)
+        if addr is None:
             return ScopeStatus.DENIED
-        addr = ipaddress.ip_address(ip_norm)
+        ip_norm = str(addr)
 
         if any(addr in net for net in _PERMANENT_BLOCK_NETS):
             return ScopeStatus.DENIED
@@ -239,10 +265,9 @@ class AssetScopeGuard:
 
     def is_ip_connect_allowed(self, raw_ip: str) -> bool:
         """SSRF gate called after DNS resolution before TCP/HTTP connection."""
-        ip_norm = normalize_ip(raw_ip)
-        if not ip_norm:
+        addr = unwrap_ip(raw_ip)
+        if addr is None:
             return False
-        addr = ipaddress.ip_address(ip_norm)
         if any(addr in net for net in _PERMANENT_BLOCK_NETS):
             return False
         if not self.config.allow_private_ips and any(addr in net for net in _PRIVATE_OR_SPECIAL_NETS):

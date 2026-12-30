@@ -481,6 +481,78 @@ def build_correlations_and_scores(
                         props_patch={"auth_inconsistency_outlier": True},
                     )
 
+    # 6b. Tarpit / WAF fake-open port detection (>=20 no-banner tcp_only ports per host/IP)
+    _REAL_PROTO_NAMES = {"ssh", "http", "redis", "memcached", "mysql", "vnc", "amqp", "mqtt", "ftp", "smtp", "rtsp", "jmx", "rdp", "postgres"}
+    _tarpit_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for s in services:
+        if s.get("liveness_tier") != LivenessTier.TCP_ONLY.value:
+            continue
+        sp = s.get("props") or {}
+        if str(sp.get("tcp_banner") or "").strip():
+            continue
+        if str(sp.get("tcp_proto") or "").strip().lower() in _REAL_PROTO_NAMES:
+            continue
+        tkey = str(sp.get("host") or sp.get("ip") or "").strip().lower()
+        if tkey:
+            _tarpit_buckets[tkey].append(s)
+    tarpit_svc_ids: set[str] = set()
+    tarpit_hosts_detected: set[str] = set()
+    for tkey, tlist in _tarpit_buckets.items():
+        if len(tlist) >= 20:
+            tarpit_hosts_detected.add(tkey)
+            for s in tlist:
+                tarpit_svc_ids.add(s["id"])
+                if not (s.get("props") or {}).get("tarpit_suspected"):
+                    s["props"]["tarpit_suspected"] = True
+                    store.upsert_node(
+                        project, NodeKind.SERVICE, s["canonical_key"],
+                        props_patch={"tarpit_suspected": True},
+                    )
+            for s in tlist:
+                sip = str((s.get("props") or {}).get("ip") or "").strip()
+                if sip and sip != tkey:
+                    store.upsert_node(project, NodeKind.IP, sip, props_patch={"tarpit_suspected": True})
+                    break
+
+    # 6c. Elevate blocked_scope (private-IP DNS leak) services into deduplicated INTERNAL_TOPOLOGY clues
+    dns_leak_hosts: set[str] = set()
+    domain_by_key = {d["canonical_key"]: d for d in domains}
+    for s in services:
+        sp = s.get("props") or {}
+        if str(sp.get("error_reason") or "").strip().lower() != "blocked_scope":
+            continue
+        lhost = str(sp.get("host") or "").strip().lower()
+        if not lhost or _is_ip_literal(lhost) or lhost in dns_leak_hosts:
+            continue
+        dns_leak_hosts.add(lhost)
+        lip = str(sp.get("ip") or "").strip()
+        leak_val = f"dns_leak:{lhost}->{lip}" if lip else f"dns_leak:{lhost}"
+        ckey = f"{ClueType.INTERNAL_TOPOLOGY.value}:{leak_val}"
+        dom_node = domain_by_key.get(lhost)
+        clue_id, _ = store.upsert_node(
+            project,
+            NodeKind.CLUE,
+            ckey,
+            scope_status=ScopeStatus.IN_SCOPE,
+            source="correlate",
+            discovered_from_id=dom_node["id"] if dom_node else s["id"],
+            props_patch={
+                "clue_type": ClueType.INTERNAL_TOPOLOGY.value,
+                "value": leak_val,
+                "host": lhost,
+                "internal_ip": lip,
+                "env_tag": infer_env_tag(lhost),
+            },
+        )
+        store.upsert_edge(
+            project,
+            dom_node["id"] if dom_node else s["id"],
+            clue_id,
+            EdgeRel.DISCOVERED_BY_CLUE,
+            "correlate",
+            f"dns_leak:{lhost}",
+        )
+
     # 7. Shadow asset detection & orphan live service & pivot_queries & unified priority scoring (Section 4)
     seed_set = seed_keys or set()
     pivot_bulk: list[tuple[str, dict[str, Any]]] = []
@@ -752,6 +824,8 @@ def build_correlations_and_scores(
         "auth_outliers": len(outlier_svcs),
         "total_clues": len(clues),
         "attack_paths": len(attack_paths),
+        "tarpit_hosts": len(tarpit_hosts_detected),
+        "dns_leak_clues": len(dns_leak_hosts),
     }
 
 

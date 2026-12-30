@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from ..guardrail import redact_secrets
 from ..models import NodeKind, ScanStatus
 from .common import celery_app, get_redis, get_store
 
@@ -65,16 +66,33 @@ def ai_triage_task(
             owner_peers.setdefault(src["id"], []).append(dst["canonical_key"])
             owner_peers.setdefault(dst["id"], []).append(src["canonical_key"])
 
+    skipped_low_signal = 0
     if node_id:
         targets = [by_id[node_id]] if node_id in by_id else []
     else:
-        svcs = [
+        def _is_high_signal_ai_target(node: dict[str, Any]) -> bool:
+            props = node.get("props") or {}
+            if props.get("tarpit_suspected"):
+                return False
+            tier = str(node.get("liveness_tier") or "")
+            if tier in ("biz_alive", "auth_gated"):
+                return True
+            if str(node.get("status_class") or "") == "bare_server_404":
+                return True
+            if str(props.get("http_substate") or "") == "upstream_down_502_504":
+                return True
+            if tier == "tcp_only" and str(props.get("tcp_banner") or "").strip():
+                return True
+            return False
+
+        in_scope_reps = [
             n for n in all_nodes
             if n["kind"] == NodeKind.SERVICE.value
             and n.get("in_scope")
             and n.get("is_representative")
-            and n.get("liveness_tier") != "unreachable"
         ]
+        svcs = [n for n in in_scope_reps if _is_high_signal_ai_target(n)]
+        skipped_low_signal = len(in_scope_reps) - len(svcs)
         if skip_analyzed:
             svcs = [
                 n for n in svcs
@@ -134,8 +152,8 @@ def ai_triage_task(
                 run_id,
                 status=ScanStatus.FAILED,
                 finished_at=datetime.now(timezone.utc).isoformat(),
-                stats={"source": "ai_triage", "analyzed": analyzed, "modes": modes, "skip_analyzed": bool(skip_analyzed)},
-                error_summary=f"{type(exc).__name__}: {exc}"[:500],
+                stats={"source": "ai_triage", "analyzed": analyzed, "skipped_low_signal": skipped_low_signal, "modes": modes, "skip_analyzed": bool(skip_analyzed)},
+                error_summary=redact_secrets(f"{type(exc).__name__}: {exc}")[:500],
             )
         raise
     # Release auto-ai cooldown if nothing was analyzed yet (e.g. fired before naabu/mapping found alive HTTP services).
@@ -144,7 +162,7 @@ def ai_triage_task(
             get_redis().delete(f"ag:autoai:{project_id}")
         except Exception:
             pass
-    out = {"source": "ai_triage", "project_id": project_id, "analyzed": analyzed, "modes": modes, "skip_analyzed": bool(skip_analyzed)}
+    out = {"source": "ai_triage", "project_id": project_id, "analyzed": analyzed, "skipped_low_signal": skipped_low_signal, "modes": modes, "skip_analyzed": bool(skip_analyzed)}
     if run_id:
         store.update_scan_run(run_id, status=ScanStatus.COMPLETED, finished_at=datetime.now(timezone.utc).isoformat(), stats=out)
     return out

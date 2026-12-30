@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from ..guardrail import redact_secrets
 from ..models import (
     AssetCategory,
     AuthScheme,
@@ -435,7 +436,7 @@ class SQLiteAssetStore:
             vals.append(requests_used)
         if error_summary is not None:
             sets.append("error_summary=?")
-            vals.append(error_summary)
+            vals.append(redact_secrets(error_summary))
         if started_at is not None:
             sets.append("started_at=?")
             vals.append(started_at)

@@ -122,6 +122,7 @@ class Node(Base):
     display_label: Mapped[str] = mapped_column(Text, nullable=False, default="")
     protocol: Mapped[str] = mapped_column(Text, nullable=False, default="http")
     in_scope: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    scope_status: Mapped[str] = mapped_column(Text, nullable=False, default="out_of_scope_clue")
     lifecycle: Mapped[str] = mapped_column(Text, nullable=False, default="new")
     triage_status: Mapped[str] = mapped_column(Text, nullable=False, default="untriaged")
     liveness_tier: Mapped[str] = mapped_column(Text, nullable=False, default="unknown")

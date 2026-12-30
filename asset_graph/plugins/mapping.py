@@ -9,33 +9,44 @@ from typing import Any
 
 import httpx
 
+from ..guardrail import redact_secrets
 from ..models import normalize_domain, normalize_ip, normalize_service_url
 
 MAPPING_PLUGINS = ("mapping_fofa", "mapping_hunter", "mapping_quake", "mapping_shodan")
 
 
 def _request_with_backoff(client: httpx.Client, method: str, url: str, **kwargs: Any) -> httpx.Response:
-    """Execute HTTP request with bounded retry backoff on 429/502/503/504."""
-    delays = (2.0, 5.0)
+    """Execute HTTP request with bounded retry backoff on 429/502/503/504 and transient DNS/connect errors."""
+    delays = (2.0, 5.0, 10.0)
     last_resp: httpx.Response | None = None
+    last_exc: Exception | None = None
     verb = method.upper()
     for attempt in range(len(delays) + 1):
-        if verb == "GET":
-            resp = client.get(url, **kwargs)
-        elif verb == "POST":
-            resp = client.post(url, **kwargs)
-        else:
-            resp = client.request(verb, url, **kwargs)
+        try:
+            if verb == "GET":
+                resp = client.get(url, **kwargs)
+            elif verb == "POST":
+                resp = client.post(url, **kwargs)
+            else:
+                resp = client.request(verb, url, **kwargs)
+        except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
+            last_exc = exc
+            if attempt >= len(delays):
+                raise RuntimeError(redact_secrets(f"{type(exc).__name__}: {exc}")) from exc
+            time.sleep(delays[attempt])
+            continue
         last_resp = resp
         if resp.status_code not in (429, 502, 503, 504) or attempt >= len(delays):
             return resp
         retry_after = resp.headers.get("Retry-After", "").strip()
         wait_s = delays[attempt]
         if retry_after.isdigit():
-            wait_s = max(1.0, min(float(retry_after), 10.0))
+            wait_s = max(1.0, min(float(retry_after), 15.0))
         time.sleep(wait_s)
-    assert last_resp is not None
-    return last_resp
+    if last_resp is not None:
+        return last_resp
+    assert last_exc is not None
+    raise RuntimeError(redact_secrets(f"{type(last_exc).__name__}: {last_exc}")) from last_exc
 
 
 
@@ -133,7 +144,8 @@ def query_mapping_api(
             if email:
                 params["email"] = email
             resp = _request_with_backoff(client, "GET", base, params=params)
-            resp.raise_for_status()
+            if resp.status_code >= 400:
+                raise RuntimeError(f"FOFA HTTP {resp.status_code}: {redact_secrets(resp.text[:160])}")
             data = resp.json()
             if data.get("error"):
                 raise RuntimeError(f"FOFA error: {data.get('errmsg') or data.get('error')}")
@@ -230,7 +242,7 @@ def query_mapping_api(
                 for sq in [p.strip() for p in q.split(" OR ") if p.strip()][:3]:
                     sr = _request_with_backoff(client, "GET", base, params={"key": key, "query": sq})
                     if sr.status_code >= 400:
-                        raise RuntimeError(f"Shodan HTTP {sr.status_code}: {sr.text[:160]}")
+                        raise RuntimeError(f"Shodan HTTP {sr.status_code}: {redact_secrets(sr.text[:160])}")
                     sd = sr.json()
                     if sd.get("error"):
                         raise RuntimeError(f"Shodan error: {sd.get('error')}")
@@ -242,7 +254,7 @@ def query_mapping_api(
                 data = {"matches": raw_matches}
             else:
                 if resp.status_code >= 400:
-                    raise RuntimeError(f"Shodan HTTP {resp.status_code}: {resp.text[:160]}")
+                    raise RuntimeError(f"Shodan HTTP {resp.status_code}: {redact_secrets(resp.text[:160])}")
                 data = resp.json()
                 if data.get("error"):
                     raise RuntimeError(f"Shodan error: {data.get('error')}")
