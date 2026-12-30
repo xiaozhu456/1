@@ -105,6 +105,10 @@ const RUN_TASK_LABELS: Record<string, string> = {
   internetdb: 'InternetDB 情报',
   otx_pdns: 'OTX PDNS',
   ai_triage: 'LLM 深挖',
+  ai_chain: 'AI 串联深挖',
+  spa_render: 'SPA 动态渲染',
+  js_enrich: 'JS 深度挖掘',
+  sourcemap_harvest: 'SourceMap 还原',
   origin_verify: '源站直连校验',
   console_harvest: '管控台二次抽取',
   multi_mapping: '多引擎测绘',
@@ -135,6 +139,26 @@ function runSummary(row: any): string {
       const ms = Object.entries(st.modes).map(([k, v]) => `${k}:${v}`).join('/')
       if (ms) parts.push(ms)
     }
+  } else if (st.source === 'ai_chain') {
+    if (st.subgraphs_analyzed !== undefined) parts.push(`子图 ${st.subgraphs_analyzed}`)
+    if (st.total_chains !== undefined) parts.push(`串联链 ${st.total_chains}`)
+    if (st.modes && typeof st.modes === 'object') {
+      const ms = Object.entries(st.modes).map(([k, v]) => `${k}:${v}`).join('/')
+      if (ms) parts.push(ms)
+    }
+  } else if (st.source === 'spa_render') {
+    if (st.rendered !== undefined) parts.push(`渲染 ${st.rendered}/${st.selected || 0}`)
+    if (st.xhr_ep_added !== undefined) parts.push(`XHR +${st.xhr_ep_added}`)
+    if (st.js_added !== undefined) parts.push(`JS +${st.js_added}`)
+  } else if (st.source === 'js_enrich') {
+    if (st.fetched !== undefined) parts.push(`抓取 ${st.fetched}/${st.candidates || 0}`)
+    if (st.ep_added !== undefined) parts.push(`端点 +${st.ep_added}`)
+    if (st.intel_merged !== undefined) parts.push(`配置 +${st.intel_merged}`)
+    if (st.bundles_changed) parts.push(`变更 ${st.bundles_changed}`)
+  } else if (st.source === 'sourcemap_harvest') {
+    if (st.found_maps !== undefined) parts.push(`命中 ${st.found_maps}`)
+    if (st.ep_added !== undefined) parts.push(`端点 +${st.ep_added}`)
+    if (st.hints_added) parts.push(`线索 +${st.hints_added}`)
   } else if (st.intent_type) {
     if (st.unique_hits !== undefined) parts.push(`命中 ${st.unique_hits}`)
     if (st.added !== undefined) parts.push(`新增 ${st.added}`)
@@ -816,7 +840,9 @@ onBeforeUnmount(() => {
         </el-table-column>
         <el-table-column label="触发/模式" width="145">
           <template #default="{ row }">
-            <span style="font-size:12px;color:#64748b">{{ lbl(TRIGGER_LABEL, row.trigger_type) }} · {{ lbl(RUN_MODE_LABEL, row.mode) }}</span>
+            <span style="font-size:12px;color:#64748b">
+              {{ lbl(TRIGGER_LABEL, row.trigger_type) }} · {{ ['ai_chain', 'ai_triage'].includes(row.stats?.source) ? 'AI 分析' : row.stats?.source === 'spa_render' ? '浏览器渲染' : lbl(RUN_MODE_LABEL, row.mode) }}
+            </span>
           </template>
         </el-table-column>
         <el-table-column label="创建时间" width="155">

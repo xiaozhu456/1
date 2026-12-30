@@ -113,12 +113,25 @@ def get_node_detail(nid: str, _user: dict[str, Any] = Depends(require_admin)) ->
         ]
         ep_nodes = [x for x in ep_nodes if x]
         cb_peer_urls: list[str] = []
+        my_side = str(n.get("side_tag") or "")
         for e in edges:
             if e["rel"] in ("c_b_hint", "sso_linked") and (e["src_id"] == nid or e["dst_id"] == nid):
                 oid = e["dst_id"] if e["src_id"] == nid else e["src_id"]
                 on = store.get_node(oid)
-                if on:
-                    cb_peer_urls.append(on["canonical_key"])
+                if not on:
+                    continue
+                o_side = str(on.get("side_tag") or "")
+                o_cat = str(on.get("asset_category") or "")
+                o_host = str((on.get("props") or {}).get("host") or "").lower()
+                if my_side == "b_side":
+                    # When inspecting a B-side admin node, list actual C-side origins (never call docs/passport "B-side targets").
+                    if o_side == "c_side":
+                        cb_peer_urls.append(on["canonical_key"])
+                else:
+                    if o_host.startswith(("docs.", "doc.", "help.", "wiki.", "passport.", "passport-")):
+                        continue
+                    if o_side == "b_side" or o_cat in ("ops_console", "monitoring_apm", "registry_config", "mq_console", "cicd", "debug_metrics", "db_ui"):
+                        cb_peer_urls.append(on["canonical_key"])
         auth_fields: list[str] = []
         b_keywords: list[str] = []
         for e in edges:

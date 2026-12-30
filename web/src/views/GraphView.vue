@@ -154,7 +154,7 @@ async function loadGraph() {
       {
         selector: 'edge',
         style: {
-          label: 'data(relLabel)',
+          label: edgeCount.value > 80 ? '' : 'data(relLabel)',
           'font-size': '8.5px',
           color: '#cbd5e1',
           'text-rotation': 'autorotate',

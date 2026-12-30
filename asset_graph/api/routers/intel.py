@@ -221,6 +221,7 @@ def ai_triage_status(_user: dict[str, Any] = Depends(require_admin)) -> dict[str
 def ai_triage_results(
     pid: str,
     limit: int = Query(30, ge=1, le=100),
+    hide_low_signal: bool = Query(True),
     _user: dict[str, Any] = Depends(require_admin),
 ) -> list[dict[str, Any]]:
     store = get_store()
@@ -228,18 +229,23 @@ def ai_triage_results(
         raise HTTPException(status_code=404, detail="project not found")
     rows = []
     for n in store.list_nodes(pid, NodeKind.SERVICE):
-        ai = (n.get("props") or {}).get("ai_analysis")
+        pr = n.get("props") or {}
+        ai = pr.get("ai_analysis")
         if not isinstance(ai, dict) or not ai.get("summary"):
+            continue
+        score = int(n.get("priority_score") or 0)
+        tier = str(n.get("liveness_tier") or "")
+        if hide_low_signal and (pr.get("tarpit_suspected") or (score < 20 and tier not in ("biz_alive", "auth_gated"))):
             continue
         rows.append({
             "id": n["id"],
             "url": n["canonical_key"],
-            "priority_score": int(n.get("priority_score") or 0),
+            "priority_score": score,
             "liveness_tier": n.get("liveness_tier"),
             "status_class": n.get("status_class"),
             "ai_analysis": ai,
         })
-    rows.sort(key=lambda x: (str(x["ai_analysis"].get("analyzed_at") or ""), x["priority_score"]), reverse=True)
+    rows.sort(key=lambda x: (x["priority_score"], str(x["ai_analysis"].get("analyzed_at") or "")), reverse=True)
     return rows[:limit]
 
 

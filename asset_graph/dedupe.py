@@ -363,7 +363,7 @@ def cluster_services(
             else:
                 candidates.append(("favicon_mmh3", fav_mmh3))
         if err_hash and err_hash != _EMPTY_BODY_HASH:
-            if store.is_blacklisted_fingerprint("error_page_hash", err_hash):
+            if store.is_blacklisted_fingerprint("error_page_hash", err_hash) or store.is_blacklisted_fingerprint("skeleton_hash", err_hash):
                 generic_buckets.setdefault(("error_page_hash", err_hash), []).append(nid)
             elif node["status_class"] not in ("bare_server_404", "cdn_waf_404", "hard_block_403", "non_http"):
                 candidates.append(("error_page_hash", err_hash))

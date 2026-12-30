@@ -129,10 +129,25 @@ _VENDOR_JS_URL_RE = re.compile(
 _B_SIDE_FEATURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("batch_op", re.compile(r"(?:批量删除|批量导出|批量更新|批量修改|\bbatch(?:Delete|Update|Export|Remove|Import|Save|Audit|Edit|Operate|Action)\b|/batch(?:/|$|[-_]))", re.IGNORECASE)),
     ("import_export", re.compile(r"(?:导出\s*excel|导入\s*excel|\bexport(?:Excel|Csv|Data|Users?|List|Report)\b|\bimport(?:Excel|Csv|Data|Users?)\b|/(?:export|import|excel)(?:/|$|\?)|/file/upload(?:/|$))", re.IGNORECASE)),
-    ("template_script", re.compile(r"(?:freemarker|velocity|thymeleaf|groovy|aviator|规则引擎|脚本引擎|\bscript[-_]?(?:engine|eval|exec|manage)\b|\btemplate[-_]?(?:engine|edit|render|eval)\b|\bexpr(?:ession)?[-_]?eval\b)", re.IGNORECASE)),
+    ("template_script", re.compile(r"(?:freemarker|velocity|thymeleaf|groovy|aviator|规则引擎|脚本引擎|\bscript[-_]?(?:engine|eval|exec|manage)\b|\btemplate[-_]?(?:engine|edit|eval)\b|\bexpr(?:ession)?[-_]?eval\b)", re.IGNORECASE)),
     ("sql_query", re.compile(r"(?:查询构建器|report-sql|\bdatasource[-_/]|sql[-_]?query|\bexecuteSql\b|\brawSql\b|/sql/)", re.IGNORECASE)),
     ("system_config", re.compile(r"(?:系统配置|db-config|\bwebhook\b|\bsms[-_]?config\b|\bmail[-_]?config\b|\bsys[-_]?config\b|/system/config)", re.IGNORECASE)),
 )
+
+
+_OSS_DOC_SKIP_DOMAINS = frozenset({
+    "feross.org", "npmjs.org", "npmjs.com", "github.com", "githubusercontent.com", "gitlab.com",
+    "mozilla.org", "opensource.org", "mit-license.org", "creativecommons.org",
+    "ecma-international.org", "json.org", "lodash.com", "vuejs.org", "reactjs.org",
+    "react.dev", "angular.io", "webpack.js.org", "babeljs.io", "typescriptlang.org",
+    "tailwindcss.com", "postcss.org", "eslint.org", "prettier.io", "semver.org",
+    "w3.org", "schema.org", "ietf.org", "whatwg.org", "ecma262.org",
+})
+
+
+def _is_oss_doc_host(host: str) -> bool:
+    h = (host or "").lower().rstrip(".")
+    return any(h == d or h.endswith(f".{d}") for d in _OSS_DOC_SKIP_DOMAINS)
 
 
 _OWNER_EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+\-]{1,48}@[A-Za-z0-9.\-]{3,64}\.[A-Za-z]{2,12})\b")
@@ -633,8 +648,12 @@ def extract_js_clues(base_service_url: str, js_text: str, *, js_url: str = "") -
         if key not in seen_sdk:
             seen_sdk.add(key)
             sdk_inv.append({"name": key, "version": ver})
-    for tp in sorted(third_party)[:10]:
+    for tp in sorted(third_party):
+        if _is_oss_doc_host(tp):
+            continue
         sdk_inv.append({"name": "external_sdk", "domain": tp})
+        if len(sdk_inv) >= 15:
+            break
 
     callback_params = sorted(set(_CALLBACK_PARAM_RE.findall(scan_slice)))
 
@@ -689,8 +708,12 @@ def _record_endpoint(
         return
     if "__ag_probe_" in raw_pq:
         return
+    if "%5c" in raw_pq.lower() or "\\" in raw_pq:
+        return
     eff_method = method.upper()
     _canon, path_tmpl, params = normalize_endpoint_key(svc_key, raw_pq, eff_method)
+    if "%5c" in path_tmpl.lower() or "\\" in path_tmpl:
+        return
     dedup_key = f"{svc_key} {path_tmpl}?{','.join(params)}"
     if dedup_key in seen_eps:
         idx, old_m, old_tmpl, old_p = seen_eps[dedup_key]

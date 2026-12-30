@@ -67,11 +67,25 @@ def origin_verify_task(run_id: str, project_id: str, domain: str | None = None, 
         if not cur or int(n.get("priority_score") or 0) > int(cur.get("priority_score") or 0):
             svc_by_host[h] = n
 
+    # Gather current live DNS IPs per domain so origin_verify never mislabels active entry IPs as CDN-bypass origins.
+    live_ips_by_dom: dict[str, set[str]] = {}
+    for e in edges:
+        if e.get("rel") != "resolves_to":
+            continue
+        dn, ipn = by_id.get(e["src_id"]), by_id.get(e["dst_id"])
+        if not dn or not ipn or dn["kind"] != NodeKind.DOMAIN.value or ipn["kind"] != NodeKind.IP.value:
+            continue
+        dom = normalize_domain(dn["canonical_key"])
+        ip = normalize_ip(ipn["canonical_key"])
+        if dom and ip:
+            live_ips_by_dom.setdefault(dom, set()).add(ip)
+
     # Gather (domain, candidate_ip, port, scheme) pairs from RESOLVES_TO_HIST + edge_side_site same-cert IPs
     guard = AssetScopeGuard(_scope_from_project(proj))
     pairs: list[tuple[str, str, int, str, str]] = []
     seen_pairs: set[tuple[str, str, int]] = set()
     skipped_out_of_scope = 0
+    skipped_live_dns = 0
     target_dom = normalize_domain(domain or "")
     for e in edges:
         if e.get("rel") != "resolves_to_hist":
@@ -85,6 +99,9 @@ def origin_verify_task(run_id: str, project_id: str, domain: str | None = None, 
             continue
         if not dn.get("in_scope") or guard.classify_host(dom) != ScopeStatus.IN_SCOPE:
             skipped_out_of_scope += 1
+            continue
+        if ip in live_ips_by_dom.get(dom, ()):
+            skipped_live_dns += 1
             continue
         if is_known_cdn_ip(ip) or (ipn.get("props") or {}).get("cdn_waf_vendor"):
             continue
@@ -107,6 +124,9 @@ def origin_verify_task(run_id: str, project_id: str, domain: str | None = None, 
                         continue
                     ip = normalize_ip(str(pr.get("ip") or ""))
                     if not ip or is_known_cdn_ip(ip):
+                        continue
+                    if ip in live_ips_by_dom.get(primary_dom, ()):
+                        skipped_live_dns += 1
                         continue
                     pt = int(pr.get("port") or 443)
                     sch = urlsplit(n["canonical_key"]).scheme or ("https" if pt in (443, 8443) else "http")
@@ -168,6 +188,8 @@ def origin_verify_task(run_id: str, project_id: str, domain: str | None = None, 
     stats = {
         "source": "origin_verify",
         "candidates": len(pairs),
+        "skipped_live_dns": skipped_live_dns,
+        "skipped_out_of_scope": skipped_out_of_scope,
         "checked": checked,
         "verified": verified,
         "probable": probable,

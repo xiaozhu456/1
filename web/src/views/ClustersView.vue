@@ -64,7 +64,7 @@ async function confirmSplit() {
   <div class="card">
     <div class="card-head" style="margin-bottom:4px">
       <div>
-        <div class="card-title">相似指纹归并 & /24 网段聚合</div>
+        <div class="card-title">相似指纹归并 & IP 网段聚合</div>
         <div class="card-sub">把长相相同的站点合并去重，每簇只重点看代表节点；误合并可「拆簇」，漏合并可勾选后「合并为同一簇」</div>
       </div>
     </div>
@@ -72,7 +72,7 @@ async function confirmSplit() {
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
       <el-tabs v-model="tab" style="flex:1;min-width:240px">
         <el-tab-pane label="指纹聚类簇" name="clusters" />
-        <el-tab-pane label="/24 网段聚合" name="subnets" />
+        <el-tab-pane label="IP 网段聚合" name="subnets" />
       </el-tabs>
       <div v-if="tab === 'clusters'" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
         <el-checkbox v-model="includeGeneric">显示通用默认簇（{{ genericCount }}）</el-checkbox>
@@ -110,7 +110,7 @@ async function confirmSplit() {
     </el-table>
 
     <el-table v-else :data="subnets" size="small" stripe>
-      <el-table-column prop="subnet_24" label="/24 网段" width="180" class-name="mono" />
+      <el-table-column prop="subnet_24" label="网段（IPv4 /24 · IPv6 /64）" width="220" class-name="mono" />
       <el-table-column prop="ip_count" label="IP 数量" width="90" />
       <el-table-column label="包含 IP">
         <template #default="{ row }">

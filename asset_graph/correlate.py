@@ -371,9 +371,13 @@ def build_correlations_and_scores(
         prefix_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for ep in eps:
             pt = str(ep["props"].get("path_template") or "")
+            if "%5c" in pt.lower() or "\\" in pt:
+                continue
             segs = [seg for seg in pt.split("/") if seg]
             if segs:
                 pfx = "/" + "/".join(segs[:2]) if len(segs) >= 2 and segs[0].lower() in ("api", "v1", "v2", "v3") else "/" + segs[0]
+                if "%5c" in pfx.lower() or "\\" in pfx:
+                    continue
                 prefix_groups[pfx].append(ep)
         prefixes = sorted(prefix_groups.keys())
         pp = dict(s["props"].get("proxy_profile") or {})
@@ -440,11 +444,30 @@ def build_correlations_and_scores(
             elif side in (SideTag.C_SIDE, SideTag.SHARED_API):
                 c_side_services.append(s)
 
+    # Precompute non-wildcard, non-high-fanout certificates so *.example.com certs don't trigger SSO/C->B fan-out.
+    non_wildcard_cert_ids: set[str] = set()
+    for cid_key, c_sids in cert_to_services.items():
+        c_node = by_id.get(cid_key) or {}
+        c_cn = str((c_node.get("props") or {}).get("subject_cn") or c_node.get("canonical_key") or "").strip()
+        if c_cn.startswith("*."):
+            continue
+        uniq_svcs = {sid for sid in c_sids if sid in by_id}
+        if cid_key in high_fanout_infra or len(uniq_svcs) > 6:
+            continue
+        non_wildcard_cert_ids.add(cid_key)
+
+    _DOC_HOST_PREFIXES = ("docs.", "doc.", "help.", "wiki.", "support-docs.", "kb.", "changelog.")
+
+    def _is_doc_host(node: dict[str, Any]) -> bool:
+        h = str((node.get("props") or {}).get("host") or "").lower()
+        return any(h.startswith(px) for px in _DOC_HOST_PREFIXES)
+
     for cn in c_side_services:
         c_clues = service_clues.get(cn["id"], [])
         c_iss = set(cn["props"].get("jwt_issuers") or [])
-        c_certs = {c["id"] for c in svc_to_certs.get(cn["id"], ())}
+        c_certs = {c["id"] for c in svc_to_certs.get(cn["id"], ()) if c["id"] in non_wildcard_cert_ids}
         c_err = str(cn["props"].get("error_shape_sig") or "") if cn["props"].get("error_shape_deviation") else ""
+        c_is_doc = _is_doc_host(cn)
         if any(cl["props"].get("clue_type") in (ClueType.B_SIDE_KEYWORD.value, ClueType.AUTH_FIELD_HINT.value) for cl in c_clues):
             cb_services.add(cn["id"])
         c_pfxs = {
@@ -453,10 +476,16 @@ def build_correlations_and_scores(
             ])
             if p and p not in ("/", "/api") and len(p) >= 4
         }
+        c_b_kw_vals = {
+            str(cl["props"].get("value") or "").lower()
+            for cl in c_clues
+            if cl["props"].get("clue_type") == ClueType.B_SIDE_KEYWORD.value
+        }
         for bn in b_side_services:
             if bn["id"] == cn["id"]:
                 continue
-            if str(cn["props"].get("host") or "").lower() == str(bn["props"].get("host") or "").lower() and cn["props"].get("port") == bn["props"].get("port"):
+            b_host = str(bn["props"].get("host") or "").lower()
+            if str(cn["props"].get("host") or "").lower() == b_host and cn["props"].get("port") == bn["props"].get("port"):
                 continue
             linked_reason = ""
             b_clues = service_clues.get(bn["id"], [])
@@ -471,13 +500,13 @@ def build_correlations_and_scores(
                 cb_services.add(cn["id"])
                 cb_services.add(bn["id"])
                 cb_hints_added += 1
-            elif _same_domain_family(str(cn["props"].get("host") or ""), str(bn["props"].get("host") or "")):
-                store.upsert_edge(project, cn["id"], bn["id"], EdgeRel.C_B_HINT, "correlate", "domain_family", confidence=70)
+            elif (not c_is_doc) and _same_domain_family(str(cn["props"].get("host") or ""), b_host) and any(b_host and b_host in kw for kw in c_b_kw_vals):
+                store.upsert_edge(project, cn["id"], bn["id"], EdgeRel.C_B_HINT, "correlate", "domain_family_ref", confidence=72)
                 cb_services.add(cn["id"])
                 cb_services.add(bn["id"])
                 cb_hints_added += 1
             b_iss = set(bn["props"].get("jwt_issuers") or [])
-            b_certs = {c["id"] for c in svc_to_certs.get(bn["id"], ())}
+            b_certs = {c["id"] for c in svc_to_certs.get(bn["id"], ()) if c["id"] in non_wildcard_cert_ids}
             b_err = str(bn["props"].get("error_shape_sig") or "") if bn["props"].get("error_shape_deviation") else ""
             if c_iss and b_iss and (c_iss & b_iss):
                 linked_reason = "shared_jwt_iss"
@@ -1220,6 +1249,13 @@ def synthesize_attack_paths(
         })
 
     # Pattern 4: c_to_b_vertical_bridge (C-side linked to B-side via c_b_hint/sso_linked, or rich C-side role+B-keyword+whitelist self-clue)
+    _doc_prefixes = ("docs.", "doc.", "help.", "wiki.", "support-docs.", "kb.", "changelog.")
+    cb_shared_cert_fanout: dict[str, int] = defaultdict(int)
+    for e in edges:
+        if str(e.get("rel") or "") == EdgeRel.SSO_LINKED.value and str(e.get("evidence_ref") or "") == "shared_cert":
+            cb_shared_cert_fanout[e["src_id"]] += 1
+            cb_shared_cert_fanout[e["dst_id"]] += 1
+
     cb_pair_added: set[str] = set()
     for e in edges:
         rel = str(e.get("rel") or "")
@@ -1227,6 +1263,10 @@ def synthesize_attack_paths(
             continue
         sn, dn = usable_svcs.get(e["src_id"]), usable_svcs.get(e["dst_id"])
         if not sn or not dn or sn["id"] == dn["id"] or _is_same_host_web_pair(sn, dn):
+            continue
+        ev_ref = str(e.get("evidence_ref") or "")
+        # Suppress legacy fan-out shared_cert SSO edges and bare doc-site C->B pairings.
+        if rel == EdgeRel.SSO_LINKED.value and ev_ref == "shared_cert" and (cb_shared_cert_fanout.get(sn["id"], 0) > 6 or cb_shared_cert_fanout.get(dn["id"], 0) > 6):
             continue
         s_side, d_side = str(sn.get("side_tag") or ""), str(dn.get("side_tag") or "")
         if s_side == SideTag.C_SIDE.value and (d_side == SideTag.B_SIDE.value or str(dn.get("asset_category") or "") in _NON_BUSINESS_CATS):
@@ -1236,6 +1276,9 @@ def synthesize_attack_paths(
         elif rel == EdgeRel.C_B_HINT.value:
             entry_n, target_n = sn, dn
         else:
+            continue
+        e_host = str((entry_n.get("props") or {}).get("host") or "").lower()
+        if any(e_host.startswith(px) for px in _doc_prefixes):
             continue
         cb_pair_added.add(entry_n["id"])
         e_clues = svc_clue_types.get(entry_n["id"], set())
@@ -1817,16 +1860,26 @@ def build_c_to_b_checklist(
         return {}
 
     checks: list[str] = []
-    if peers:
-        checks.append(f"使用 C 端低权限会话验证同源 B 端入口 ({', '.join(peers[:3])}) API 层的角色校验（垂直越权）")
-    if role_fields:
-        checks.append(f"检查前端/响应暴露的角色字段 ({', '.join(role_fields[:5])}) 是否在 JWT/Session 或参数中可篡改")
-    if js_b_kw:
-        checks.append(f"核查前端 JS 残留后台路由/关键词 ({', '.join(js_b_kw[:4])}) 对应接口是否仅做前端隐藏")
-    if wl_paths:
-        checks.append(f"核查前端拦截器免鉴权白名单 ({', '.join(wl_paths[:4])}) 是否包含未授权敏感操作")
-    if inferred_admin_paths:
-        checks.append(f"按 C 端业务实体 ({', '.join(entities[:4])}) 对照核查 B 端管理/批量/导出接口权限边界")
+    if side_tag == SideTag.B_SIDE.value:
+        if peers:
+            checks.append(f"当前节点属 B 端管理面：核查其 API 层是否拒绝来自低权/关联 C 端入口 ({', '.join(peers[:3])}) 的会话凭据（垂直越权）")
+        if role_fields:
+            checks.append(f"核查当前 B 端接口的角色字段 ({', '.join(role_fields[:5])}) 是否完全依赖服务端会话校验")
+        if js_b_kw:
+            checks.append(f"核查前端 JS 提到的管理/子系统地址 ({', '.join(js_b_kw[:4])}) 的鉴权边界")
+        if wl_paths:
+            checks.append(f"核查当前 B 端免鉴权白名单 ({', '.join(wl_paths[:4])}) 是否包含敏感操作")
+    else:
+        if peers:
+            checks.append(f"使用 C 端低权限会话验证同源 B 端入口 ({', '.join(peers[:3])}) API 层的角色校验（垂直越权）")
+        if role_fields:
+            checks.append(f"检查前端/响应暴露的角色字段 ({', '.join(role_fields[:5])}) 是否在 JWT/Session 或参数中可篡改")
+        if js_b_kw:
+            checks.append(f"核查前端 JS 残留后台路由/关键词 ({', '.join(js_b_kw[:4])}) 对应接口是否仅做前端隐藏")
+        if wl_paths:
+            checks.append(f"核查前端拦截器免鉴权白名单 ({', '.join(wl_paths[:4])}) 是否包含未授权敏感操作")
+        if inferred_admin_paths:
+            checks.append(f"按 C 端业务实体 ({', '.join(entities[:4])}) 对照核查 B 端管理/批量/导出接口权限边界")
 
     return {
         "is_inferred": True,
