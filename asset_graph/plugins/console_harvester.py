@@ -420,6 +420,50 @@ def harvest_console_inventory(
             if rmq.get("node"):
                 _add_unique(clues, {"clue_type": ClueType.INTERNAL_TOPOLOGY.value, "value": f"rabbitmq_node:{rmq['node']}"[:120]}, seen_clue)
 
+    # 18. Splunk server metadata (version/serverName only, strictly read-only)
+    if "splunk" in tags or "splunkd" in tags:
+        sp = _get("/services/server/info?output_mode=json")
+        if isinstance(sp, dict) and isinstance(sp.get("entry"), list):
+            harvested_sources.append("splunk_info")
+            for ent in sp["entry"][:5]:
+                content = ent.get("content") if isinstance(ent, dict) and isinstance(ent.get("content"), dict) else {}
+                sname = str(content.get("serverName") or "").strip()
+                ver = str(content.get("version") or "").strip()
+                if sname or ver:
+                    _add_unique(clues, {"clue_type": ClueType.INTERNAL_TOPOLOGY.value, "value": f"splunk:{sname or 'unknown'}:{ver}"[:120]}, seen_clue)
+
+    # 19. OpenAPI / Swagger / ReDoc read-only schema endpoints
+    if any(t in tags for t in ("openapi-ui", "openapi", "swagger", "redoc", "knife4j", "api-doc-platform")):
+        for spec_path in ("/openapi.json", "/v3/api-docs", "/swagger/v1/swagger.json", "/v2/api-docs"):
+            spec = _get(spec_path)
+            if isinstance(spec, dict) and isinstance(spec.get("paths"), dict):
+                harvested_sources.append(f"openapi:{spec_path}")
+                _add_unique(clues, {"clue_type": ClueType.OPENAPI_REF.value, "value": f"{svc_key}{spec_path}"[:160]}, seen_clue)
+                for pth, pitem in list(spec["paths"].items())[:200]:
+                    if not isinstance(pth, str) or not pth.startswith("/"):
+                        continue
+                    methods = [k.upper() for k in (pitem.keys() if isinstance(pitem, dict) else ()) if k.lower() in ("get", "post", "put", "delete", "patch")]
+                    for mm in (methods or ["ANY"])[:3]:
+                        _add_unique(endpoints, {"method": mm, "path": pth[:160]}, seen_ep)
+                break
+
+    # 20. Airflow / ArgoCD / LiteLLM read-only health metadata
+    if "airflow" in tags:
+        af = _get("/api/v1/health")
+        if isinstance(af, dict) and any(k in af for k in ("metadatabase", "scheduler")):
+            harvested_sources.append("airflow_health")
+            _add_unique(clues, {"clue_type": ClueType.INTERNAL_TOPOLOGY.value, "value": "airflow_api_v1_health_exposed"}, seen_clue)
+    if "argocd" in tags:
+        ag = _get("/api/version")
+        if isinstance(ag, dict) and ag.get("Version"):
+            harvested_sources.append("argocd_version")
+            _add_unique(clues, {"clue_type": ClueType.INTERNAL_TOPOLOGY.value, "value": f"argocd_version:{ag['Version']}"[:80]}, seen_clue)
+    if "litellm" in tags:
+        ll = _get("/health/readiness")
+        if isinstance(ll, dict) and ll.get("status"):
+            harvested_sources.append("litellm_readiness")
+            _add_unique(clues, {"clue_type": ClueType.INTERNAL_TOPOLOGY.value, "value": f"litellm_status:{ll['status']}"[:80]}, seen_clue)
+
     return {
         "harvested_sources": harvested_sources,
         "domains": domains,

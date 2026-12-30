@@ -351,6 +351,102 @@ rules:
         body: "<title>YApi-高效、易用、功能强大的API管理平台</title>"
         expect_match: true
 
+  - id: console_splunk
+    priority: 106
+    match:
+      status_in: [200, 302, 401, 403]
+      body_any_contains: ["splunkd", "/servicesNS/", "Splunk Web", "splunk-app"]
+    result:
+      status_class: ok_biz
+      scan_decision: flag_console
+      asset_category: monitoring_apm
+      tech_tag: splunk
+    test_cases:
+      - status: 200
+        headers: {}
+        body: "<title>splunkdservicesservicesNSstatic</title>"
+        expect_match: true
+
+  - id: console_airflow
+    priority: 105
+    match:
+      status_in: [200, 302, 401]
+      body_any_contains: ["<title>Airflow", "Apache Airflow", "Sign In - Airflow"]
+    result:
+      status_class: ok_biz
+      scan_decision: flag_console
+      asset_category: cicd
+      tech_tag: airflow
+    test_cases:
+      - status: 200
+        headers: {}
+        body: "<title>Sign In - Airflow</title>"
+        expect_match: true
+
+  - id: console_airbyte
+    priority: 105
+    match:
+      status_in: [200, 302, 401]
+      body_any_contains: ["<title>Airbyte</title>", "airbyte-webapp"]
+    result:
+      status_class: ok_biz
+      scan_decision: flag_console
+      asset_category: ops_console
+      tech_tag: airbyte
+    test_cases:
+      - status: 200
+        headers: {}
+        body: "<title>Airbyte</title>"
+        expect_match: true
+
+  - id: console_argocd
+    priority: 105
+    match:
+      status_in: [200, 302, 401]
+      body_any_contains: ["<title>Argo CD</title>", "argocd-application"]
+    result:
+      status_class: ok_biz
+      scan_decision: flag_console
+      asset_category: cicd
+      tech_tag: argocd
+    test_cases:
+      - status: 200
+        headers: {}
+        body: "<title>Argo CD</title>"
+        expect_match: true
+
+  - id: console_litellm
+    priority: 104
+    match:
+      status_in: [200, 302, 401]
+      body_any_contains: ["LiteLLM Proxy", "<title>LiteLLM", "litellm_ui"]
+    result:
+      status_class: ok_biz
+      scan_decision: flag_console
+      asset_category: api_gateway
+      tech_tag: litellm
+    test_cases:
+      - status: 200
+        headers: {}
+        body: "<title>LiteLLM Proxy</title>"
+        expect_match: true
+
+  - id: console_swagger_redoc
+    priority: 101
+    match:
+      status_in: [200]
+      body_any_contains: ["<title>ReDoc</title>", "swagger-ui-bundle.js", "SwaggerUIBundle", "openapi.json"]
+    result:
+      status_class: ok_biz
+      scan_decision: flag_console
+      asset_category: ops_console
+      tech_tag: openapi-ui
+    test_cases:
+      - status: 200
+        headers: {}
+        body: "<html><head><title>ReDoc</title></head><body><script src='redoc.standalone.js'></script></body></html>"
+        expect_match: true
+
   - id: gw_apisix_404
     priority: 100
     match:

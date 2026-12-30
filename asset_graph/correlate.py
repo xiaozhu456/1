@@ -41,6 +41,24 @@ _NON_BUSINESS_CATS = {
 _SHADOW_SOURCES = {"probe_tls", "extract_js", "pdns_generic", "client_import", "wayback_import", "ct_crtsh", "ct_certspotter", "urlscan", "shodan_internetdb", "otx_pdns"}
 _STRONG_SHADOW_SOURCES = {"probe_tls", "pdns_generic", "client_import", "wayback_import", "otx_pdns"}
 _NON_PROD_ENVS = {"dev", "test", "uat", "pre", "gray", "legacy", "internal"}
+_NOISY_THIRD_PARTY_MARKERS = (
+    "googleapis.com", "gstatic.com", "googletagmanager.com", "google-analytics.com",
+    "doubleclick.net", "clarity.ms", "cdn.jsdelivr.net", "unpkg.com",
+    "cdnjs.cloudflare.com", "w3.org", "schema.org", "hs-analytics.net", "hsforms.net",
+    "hs-scripts.com", "typekit.net", "fontawesome.com", "cloudflareinsights.com",
+)
+_B_SIDE_EP_MARKERS = (
+    "/admin", "/internal/", "/manage/", "/console/", "/roles", "/permissions",
+    "/audit", "/batch", "/export", "/import", "/settings/system", "/users/delete",
+)
+_REAL_TCP_BANNER_PROTOS = {"ssh", "http", "redis", "memcached", "mysql", "vnc", "amqp", "mqtt", "ftp", "smtp", "rtsp", "jmx", "rdp", "postgres"}
+
+
+def is_noisy_sdk_clue(value: str) -> bool:
+    low = str(value or "").strip().lower()
+    if not low:
+        return True
+    return any(low == m or low.endswith(f".{m}") or f"//{m}" in low for m in _NOISY_THIRD_PARTY_MARKERS)
 
 
 def _build_pivot_queries(
@@ -553,6 +571,37 @@ def build_correlations_and_scores(
             f"dns_leak:{lhost}",
         )
 
+    # 6d. Tag noisy third_party_sdk clues so they never drown high-signal clues or AI context_packs
+    noisy_clues_tagged = 0
+    for cl in clues:
+        cp = cl.get("props") or {}
+        if str(cp.get("clue_type") or "") == ClueType.THIRD_PARTY_SDK.value and is_noisy_sdk_clue(str(cp.get("value") or "")):
+            if not cp.get("clue_noise"):
+                cp["clue_noise"] = True
+                store.upsert_node(project, NodeKind.CLUE, cl["canonical_key"], props_patch={"clue_noise": True})
+            noisy_clues_tagged += 1
+
+    # 6e. SaaS/API side_tag inference from OpenAPI/JS endpoints and b_side_feature_tags
+    for s in services:
+        if not _node_in_scope(s):
+            continue
+        sp = s.get("props") or {}
+        eps_s = service_endpoints.get(s["id"], [])
+        has_b_ep = any(
+            any(mk in str((ep.get("props") or {}).get("path_template") or ep.get("canonical_key") or "").lower() for mk in _B_SIDE_EP_MARKERS)
+            for ep in eps_s
+        )
+        has_b_feat = bool(sp.get("b_side_feature_tags"))
+        cur_side = str(s.get("side_tag") or SideTag.UNKNOWN.value)
+        if cur_side in (SideTag.UNKNOWN.value, "") and (has_b_ep or has_b_feat):
+            new_side = SideTag.B_SIDE if str(s.get("asset_category") or "") in _NON_BUSINESS_CATS else SideTag.SHARED_API
+            s["side_tag"] = new_side.value
+            store.upsert_node(
+                project, NodeKind.SERVICE, s["canonical_key"],
+                side_tag=new_side,
+                props_patch={"side_tag_reason": "endpoint_or_feature_inferred"},
+            )
+
     # 7. Shadow asset detection & orphan live service & pivot_queries & unified priority scoring (Section 4)
     seed_set = seed_keys or set()
     pivot_bulk: list[tuple[str, dict[str, Any]]] = []
@@ -809,7 +858,10 @@ def build_correlations_and_scores(
         for pnid, pscore, preasons in priority_bulk:
             store.update_node_priority(pnid, pscore, preasons)
 
-    attack_paths = synthesize_attack_paths(store, project, limit=100)
+    attack_paths = synthesize_attack_paths(store, project, limit=120)
+    ap_by_pattern: dict[str, int] = defaultdict(int)
+    for ap in attack_paths:
+        ap_by_pattern[str(ap.get("pattern") or "other")] += 1
 
     return {
         "env_pairs": env_pairs_added,
@@ -823,7 +875,9 @@ def build_correlations_and_scores(
         "shadow_assets": shadow_found,
         "auth_outliers": len(outlier_svcs),
         "total_clues": len(clues),
+        "noisy_clues_tagged": noisy_clues_tagged,
         "attack_paths": len(attack_paths),
+        "attack_paths_by_pattern": dict(ap_by_pattern),
         "tarpit_hosts": len(tarpit_hosts_detected),
         "dns_leak_clues": len(dns_leak_hosts),
     }
@@ -1222,9 +1276,297 @@ def synthesize_attack_paths(
                 "next_step": f"检查 {sn['canonical_key']} 前端残留管理路由与免鉴权白名单路径，确认后端 API 是否存在缺失角色校验。",
             })
 
+    # Pre-index endpoints & internal DNS leak clues for Patterns 5-9
+    svc_eps_map: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for e in edges:
+        if str(e.get("rel") or "") == EdgeRel.EXPOSES_ENDPOINT.value and e["src_id"] in usable_svcs:
+            dn = by_id.get(e["dst_id"])
+            if dn and dn["kind"] == NodeKind.ENDPOINT.value:
+                svc_eps_map[e["src_id"]].append(dn)
+
+    dns_leak_clues = [
+        n for n in nodes
+        if n["kind"] == NodeKind.CLUE.value
+        and str((n.get("props") or {}).get("clue_type") or "") == ClueType.INTERNAL_TOPOLOGY.value
+        and str((n.get("props") or {}).get("value") or "").startswith("dns_leak:")
+    ]
+    leaks_by_stem: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for lc in dns_leak_clues:
+        lh = str((lc.get("props") or {}).get("host") or "").lower()
+        first_label = lh.split(".", 1)[0] if lh else ""
+        for tok in re.split(r"[-_.]", first_label):
+            if len(tok) >= 4 and tok not in ("prod", "dev", "test", "staging", "internal", "www", "api", "app", "web", "service", "services", "data"):
+                leaks_by_stem[tok].append(lc)
+
+    # Pattern 5: verified_origin_bypass (CDN-fronted service with verified direct origin IP)
+    for sid, sn in usable_svcs.items():
+        sp = sn.get("props") or {}
+        v_orig = [x for x in (sp.get("verified_origins") or []) if x]
+        if not v_orig:
+            continue
+        first_orig = str(v_orig[0].get("ip") if isinstance(v_orig[0], dict) else v_orig[0])
+        score = min(100, 86 + min(10, len(v_orig) * 3))
+        signals = [f"verified_origins={len(v_orig)}", f"direct_ip={first_orig}"]
+        if (sp.get("proxy_profile") or {}).get("is_behind_cdn_waf"):
+            signals.append("bypass_cdn_waf")
+            score = min(100, score + 4)
+        _add_path({
+            "id": f"ap:verified_origin_bypass:{sid[:8]}:{sid[:8]}",
+            "pattern": "verified_origin_bypass",
+            "title": f"已核验直连源站可绕过 CDN/WAF ({first_orig})",
+            "severity": "critical",
+            "score": score,
+            "confidence": 92,
+            "entry": _node_brief(sn),
+            "target": _node_brief(sn),
+            "hops": [
+                {"rel": "origin_candidate", "from": sn["canonical_key"], "to": first_orig, "evidence": f"verified_origins={len(v_orig)}"},
+            ],
+            "signals": signals,
+            "next_step": f"携带目标 Host/SNI 直连源站 {first_orig} 验证是否绕过 CDN/WAF 策略，并核查源站开放端口与未授权接口。",
+        })
+
+    # Pattern 6: openapi_or_sourcemap_surface (OpenAPI admin/export/batch specs, SourceMap hints, JS secrets, auth whitelist)
+    for sid, sn in usable_svcs.items():
+        sp = sn.get("props") or {}
+        eps = svc_eps_map.get(sid, [])
+        openapi_eps = [ep for ep in eps if "extract_openapi" in (ep.get("source_set") or [])]
+        sens_eps = [
+            ep for ep in eps
+            if any(mk in str((ep.get("props") or {}).get("path_template") or ep.get("canonical_key") or "").lower() for mk in _B_SIDE_EP_MARKERS)
+        ]
+        sm_hints = list(sp.get("sourcemap_comment_hints") or [])
+        sec_hints = list(sp.get("js_secret_hints") or [])
+        wl_paths = list(((sp.get("frontend_intel") or {}).get("auth_profile") or {}).get("whitelist_paths") or [])
+        has_signal = (
+            len(openapi_eps) >= 5
+            or bool(sm_hints)
+            or bool(sec_hints)
+            or bool(wl_paths)
+            or len(sens_eps) >= 3
+        )
+        if not has_signal:
+            continue
+        score = 62
+        signals = []
+        if openapi_eps:
+            score += 14
+            signals.append(f"openapi_eps={len(openapi_eps)}")
+        if sens_eps:
+            score += 10
+            signals.append(f"sensitive_eps={len(sens_eps)}")
+        if sm_hints:
+            score += 12
+            signals.append(f"sourcemap_hints={len(sm_hints)}")
+        if sec_hints:
+            score += 16
+            signals.append(f"js_secrets={len(sec_hints)}")
+        if wl_paths:
+            score += 8
+            signals.append(f"auth_whitelist={len(wl_paths)}")
+        score = min(100, score)
+        _add_path({
+            "id": f"ap:openapi_or_sourcemap_surface:{sid[:8]}:{sid[:8]}",
+            "pattern": "openapi_or_sourcemap_surface",
+            "title": "白盒暴露面（OpenAPI / SourceMap / JS 密钥 / 免鉴权白名单）",
+            "severity": "critical" if (sec_hints or score >= 85) else "high",
+            "score": score,
+            "confidence": 86,
+            "entry": _node_brief(sn),
+            "target": _node_brief(sn),
+            "hops": [
+                {"rel": "exposes_endpoint", "from": sn["canonical_key"], "to": sn["canonical_key"], "evidence": ",".join(signals[:4])},
+            ],
+            "signals": signals,
+            "next_step": f"优先审计 {sn['canonical_key']} 的 {', '.join(signals[:3])}，验证免鉴权接口、管理/导出动作与泄露凭据的有效范围。",
+        })
+
+    # Pattern 7: api_version_downgrade (coexisting v1/v2/v3 or version_auth_gap)
+    for sid, sn in usable_svcs.items():
+        sp = sn.get("props") or {}
+        has_ver = bool(sp.get("version_coexistence")) or bool(sp.get("version_auth_gap")) or (ClueType.API_VERSION_SET.value in svc_clue_types.get(sid, set()))
+        if not has_ver:
+            continue
+        auth_gap = bool(sp.get("version_auth_gap"))
+        vers = list(sp.get("version_coexistence") or [])
+        score = 84 if auth_gap else 68
+        signals = [f"versions={','.join(str(v) for v in vers[:5]) or 'multi'}"]
+        if auth_gap:
+            signals.append("version_auth_gap_200_vs_401_403")
+        _add_path({
+            "id": f"ap:api_version_downgrade:{sid[:8]}:{sid[:8]}",
+            "pattern": "api_version_downgrade",
+            "title": "多版本 API 共存疑似旧版鉴权绕过" + (" (Auth Gap)" if auth_gap else ""),
+            "severity": "critical" if auth_gap else "high",
+            "score": score,
+            "confidence": 88 if auth_gap else 72,
+            "entry": _node_brief(sn),
+            "target": _node_brief(sn),
+            "hops": [
+                {"rel": "version_coexist", "from": sn["canonical_key"], "to": sn["canonical_key"], "evidence": ",".join(signals)},
+            ],
+            "signals": signals,
+            "next_step": f"对比 {sn['canonical_key']} 新旧版本端点在鉴权校验、速率限制与输入过滤上的差异，重点验证旧版是否绕过新版限制。",
+        })
+
+    # Pattern 8: internal_dns_topology_bridge (in-scope alive service sharing stem with internal RFC1918 DNS leaks)
+    if dns_leak_clues:
+        seen_bridge_svc: set[str] = set()
+        for sid, sn in usable_svcs.items():
+            if sn.get("liveness_tier") not in (LivenessTier.BIZ_ALIVE.value, LivenessTier.AUTH_GATED.value):
+                continue
+            shost = str((sn.get("props") or {}).get("host") or "").lower()
+            slabel = shost.split(".", 1)[0] if shost else ""
+            matched_leaks: list[dict[str, Any]] = []
+            for tok in re.split(r"[-_.]", slabel):
+                if tok in leaks_by_stem:
+                    matched_leaks.extend(leaks_by_stem[tok])
+            if not matched_leaks or sid in seen_bridge_svc:
+                continue
+            seen_bridge_svc.add(sid)
+            uniq_hosts = sorted({str((m.get("props") or {}).get("host") or "") for m in matched_leaks if (m.get("props") or {}).get("host")})
+            sample_leak = uniq_hosts[0]
+            score = min(92, 66 + min(18, len(uniq_hosts) * 2))
+            _add_path({
+                "id": f"ap:internal_dns_topology_bridge:{sid[:8]}:{sid[:8]}",
+                "pattern": "internal_dns_topology_bridge",
+                "title": f"公网入口关联内网 DNS 泄漏拓扑（{len(uniq_hosts)} 个内网域名）",
+                "severity": "high" if score >= 75 else "medium",
+                "score": score,
+                "confidence": 74,
+                "entry": _node_brief(sn),
+                "target": _node_brief(sn),
+                "hops": [
+                    {"rel": "internal_dns_leak", "from": sn["canonical_key"], "to": sample_leak, "evidence": f"dns_leaks={len(uniq_hosts)}"},
+                ],
+                "signals": [f"internal_dns_leaks={len(uniq_hosts)}", f"sample={sample_leak}"],
+                "next_step": f"从 {sn['canonical_key']} 重点排查 SSRF、反代配置或跨环境配置，目标内网邻居示例：{', '.join(uniq_hosts[:3])}。",
+            })
+
+    # Pattern 9: cors_or_bare_entry (CORS reflection w/ creds, bare middleware 404, upstream 502, real TCP banner)
+    for sid, sn in usable_svcs.items():
+        sp = sn.get("props") or {}
+        cors_h = str(sp.get("cors_risk_hint") or "")
+        scls = str(sn.get("status_class") or "")
+        sub = str(sp.get("http_substate") or "")
+        tproto = str(sp.get("tcp_proto") or "").lower()
+        tbanner = str(sp.get("tcp_banner") or "").strip()
+        is_cors = cors_h in ("arbitrary_origin_reflected_with_credentials", "wildcard_origin_with_credentials")
+        is_bare = scls == StatusClass.BARE_SERVER_404.value or sub == "upstream_down_502_504"
+        is_real_tcp = sn.get("liveness_tier") == LivenessTier.TCP_ONLY.value and bool(tbanner) and tproto in _REAL_TCP_BANNER_PROTOS
+        if not (is_cors or is_bare or is_real_tcp):
+            continue
+        signals = []
+        score = 60
+        title = "高信号裸露/配置异常入口"
+        if is_cors:
+            signals.append(f"cors={cors_h}")
+            score = 80 if cors_h == "arbitrary_origin_reflected_with_credentials" else 72
+            title = "CORS 凭据反射风险入口"
+        elif is_real_tcp:
+            signals.append(f"tcp_proto={tproto}")
+            score = 74 if tproto in ("redis", "memcached", "jmx", "mysql", "postgres", "amqp", "vnc") else 64
+            title = f"真实非 HTTP 协议端口暴露 ({tproto})"
+        elif is_bare:
+            signals.append(f"bare={sub or scls}")
+            score = 62
+            title = "裸中间件 404 / 上游 502-504 异常入口"
+        _add_path({
+            "id": f"ap:cors_or_bare_entry:{sid[:8]}:{sid[:8]}",
+            "pattern": "cors_or_bare_entry",
+            "title": title,
+            "severity": "high" if score >= 74 else "medium",
+            "score": score,
+            "confidence": 82,
+            "entry": _node_brief(sn),
+            "target": _node_brief(sn),
+            "hops": [
+                {"rel": "entry_signal", "from": sn["canonical_key"], "to": sn["canonical_key"], "evidence": ",".join(signals)},
+            ],
+            "signals": signals,
+            "next_step": f"核查 {sn['canonical_key']} ({', '.join(signals)}) 的默认配置、未授权访问或跨源凭据读取边界。",
+        })
+
     paths = list(raw_paths.values())
     paths.sort(key=lambda x: (-int(x["score"]), -int(x["confidence"]), x["pattern"], x["entry"]["url"], x["target"]["url"]))
     return paths[: max(1, int(limit))]
+
+
+def compute_expansion_funnel(store: SQLiteAssetStore, project: str) -> dict[str, Any]:
+    """Compute the 6-stage PDF-aligned attack-surface expansion funnel for a project."""
+    all_nodes = store.list_nodes(project, include_inferred=True)
+    svcs = [n for n in all_nodes if n["kind"] == NodeKind.SERVICE.value]
+    doms = [n for n in all_nodes if n["kind"] == NodeKind.DOMAIN.value]
+    ips = [n for n in all_nodes if n["kind"] == NodeKind.IP.value]
+    certs = [n for n in all_nodes if n["kind"] == NodeKind.CERT.value]
+    eps = [n for n in all_nodes if n["kind"] == NodeKind.ENDPOINT.value]
+    jss = [n for n in all_nodes if n["kind"] == NodeKind.JS_ASSET.value]
+    clues = [n for n in all_nodes if n["kind"] == NodeKind.CLUE.value]
+
+    in_scope_js = [j for j in jss if _node_in_scope(j)]
+    probed_js = [j for j in in_scope_js if (j.get("props") or {}).get("http_status") is not None]
+    sm_hits = [j for j in jss if (j.get("props") or {}).get("sourcemap_status") == 200 or (j.get("props") or {}).get("sourcemap_first_party_sources")]
+    openapi_eps = [e for e in eps if "extract_openapi" in (e.get("source_set") or [])]
+
+    alive_reps = [
+        s for s in svcs
+        if _node_in_scope(s)
+        and s.get("is_representative")
+        and s.get("lifecycle") != "suppressed"
+        and s.get("liveness_tier") in (LivenessTier.BIZ_ALIVE.value, LivenessTier.AUTH_GATED.value)
+        and not (s.get("props") or {}).get("tarpit_suspected")
+    ]
+    tarpit_folded = sum(1 for s in svcs if (s.get("props") or {}).get("tarpit_suspected"))
+    consoles_harvested = sum(1 for s in svcs if (s.get("props") or {}).get("console_harvest_sources"))
+    verified_origins = sum(len((s.get("props") or {}).get("verified_origins") or []) for s in svcs if _node_in_scope(s))
+    wl_svcs = sum(
+        1 for s in svcs
+        if _node_in_scope(s) and (((s.get("props") or {}).get("frontend_intel") or {}).get("auth_profile") or {}).get("whitelist_paths")
+    )
+
+    dns_leak_clues = sum(
+        1 for c in clues
+        if str((c.get("props") or {}).get("clue_type") or "") == ClueType.INTERNAL_TOPOLOGY.value
+        and str((c.get("props") or {}).get("value") or "").startswith("dns_leak:")
+    )
+    noisy_clues = sum(
+        1 for c in clues
+        if (c.get("props") or {}).get("clue_noise")
+        or (str((c.get("props") or {}).get("clue_type") or "") == ClueType.THIRD_PARTY_SDK.value and is_noisy_sdk_clue(str((c.get("props") or {}).get("value") or "")))
+    )
+    high_signal_clues = len(clues) - noisy_clues
+
+    aps = synthesize_attack_paths(store, project, limit=120)
+    by_pattern: dict[str, int] = defaultdict(int)
+    for ap in aps:
+        by_pattern[str(ap.get("pattern") or "other")] += 1
+
+    ai_ready_ids = {ap["entry"]["id"] for ap in aps} | {ap["target"]["id"] for ap in aps} | {s["id"] for s in alive_reps}
+    js_cov_pct = round((len(probed_js) / len(in_scope_js) * 100.0), 1) if in_scope_js else 0.0
+
+    return {
+        "discovered_domains": len(doms),
+        "discovered_ips": len(ips),
+        "certs": len(certs),
+        "total_services": len(svcs),
+        "tarpit_folded": tarpit_folded,
+        "alive_reps": len(alive_reps),
+        "js_in_scope_total": len(in_scope_js),
+        "js_probed": len(probed_js),
+        "js_coverage_pct": js_cov_pct,
+        "sourcemap_hits": len(sm_hits),
+        "openapi_endpoints": len(openapi_eps),
+        "total_endpoints": len(eps),
+        "consoles_harvested": consoles_harvested,
+        "verified_origins": verified_origins,
+        "auth_whitelist_services": wl_svcs,
+        "dns_leak_clues": dns_leak_clues,
+        "high_signal_clues": high_signal_clues,
+        "noisy_clues_folded": noisy_clues,
+        "attack_paths_total": len(aps),
+        "attack_paths_by_pattern": dict(by_pattern),
+        "ai_ready_targets": len(ai_ready_ids),
+    }
 
 
 _CB_ENTITY_RE = re.compile(r"/(?:api(?:/v\d+)?|v\d+)/([a-z][a-z0-9_-]{1,24})(?:/|$)", re.IGNORECASE)

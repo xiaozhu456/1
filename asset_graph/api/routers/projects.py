@@ -8,8 +8,16 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 
+from ...correlate import compute_expansion_funnel
 from ...db.pg_store import PGAssetStore
-from ...export import export_csv, export_graph_json, export_loop_samples, export_report_md, export_targets_txt
+from ...export import (
+    build_ai_handoff_bundle,
+    export_csv,
+    export_graph_json,
+    export_loop_samples,
+    export_report_md,
+    export_targets_txt,
+)
 from ...guardrail import AssetScopeGuard
 from ...ingest import load_seeds_from_text
 from ...models import NodeKind, ScopeStatus, infer_env_tag, ip_subnet_24, normalize_service_url
@@ -285,3 +293,33 @@ def export_project(pid: str, format: str = Query("json", pattern="^(json|csv|mar
     p = out_dir / "loop_samples.json"
     export_loop_samples(store, pid, p)
     return FileResponse(p, media_type="application/json", filename=f"{pid}-loop_samples.json")
+
+
+@router.get("/api/v1/projects/{pid}/expansion-funnel")
+def project_expansion_funnel(pid: str, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    store = get_store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    return compute_expansion_funnel(store, pid)
+
+
+@router.get("/api/v1/projects/{pid}/ai-handoff-bundle")
+def project_ai_handoff_bundle(
+    pid: str,
+    limit: int = Query(30, ge=1, le=100),
+    min_score: int = Query(0, ge=-100, le=200),
+    pattern: str | None = Query(None),
+    exclude_false_positive: bool = Query(True),
+    _user: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    store = get_store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    return build_ai_handoff_bundle(
+        store,
+        pid,
+        limit=limit,
+        min_score=min_score,
+        pattern=pattern or None,
+        exclude_false_positive=exclude_false_positive,
+    )

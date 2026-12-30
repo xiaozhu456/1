@@ -212,6 +212,12 @@ export const ATTACK_PATH_PATTERN_LABEL: Record<string, string> = {
   nonprod_mirrors_prod: '测试镜像生产',
   family_auth_outlier: '同族鉴权离群',
   c_to_b_vertical_bridge: 'C端串B端越权',
+  verified_origin_bypass: '源站直连绕CDN',
+  openapi_or_sourcemap_surface: '白盒暴露面',
+  api_version_downgrade: '多版本鉴权降级',
+  internal_dns_topology_bridge: '内网DNS拓扑桥',
+  cors_or_bare_entry: 'CORS/裸露入口',
+  standalone_alive: '高信号代表服务',
 }
 
 export const PLUGIN_LABEL: Record<string, string> = {

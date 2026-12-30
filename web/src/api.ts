@@ -42,6 +42,8 @@ export const api = {
   updateProject: (pid: string, patch: any) => http.patch(`/projects/${pid}`, patch).then((r) => r.data),
   deleteProject: (pid: string) => http.delete(`/projects/${pid}`).then((r) => r.data),
   overview: (pid: string) => http.get(`/projects/${pid}/overview`).then((r) => r.data),
+  getExpansionFunnel: (pid: string) => http.get(`/projects/${pid}/expansion-funnel`).then((r) => r.data),
+  getAiHandoffBundle: (pid: string, params?: Record<string, any>) => http.get(`/projects/${pid}/ai-handoff-bundle`, { params }).then((r) => r.data),
 
   listNodes: (pid: string, params: Record<string, any>) => http.get(`/projects/${pid}/nodes`, { params }).then((r) => r.data),
   getNode: (nid: string) => http.get(`/nodes/${nid}`).then((r) => r.data),

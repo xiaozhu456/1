@@ -291,6 +291,212 @@ def export_loop_samples(
     return samples
 
 
+def _build_verification_hypotheses(
+    pattern: str,
+    entry_node: dict[str, Any],
+    target_node: dict[str, Any],
+    ctx: dict[str, Any],
+    ap: dict[str, Any] | None = None,
+) -> list[str]:
+    """Generate deterministic, actionable verification hypotheses for AI / analyst handoff."""
+    hyps: list[str] = []
+    e_url = entry_node["canonical_key"]
+    t_url = target_node["canonical_key"]
+    if ap and ap.get("next_step"):
+        hyps.append(str(ap["next_step"]))
+    if pattern == "verified_origin_bypass":
+        origins = ctx.get("verified_origins") or []
+        if origins:
+            o0 = origins[0].get("ip") if isinstance(origins[0], dict) else origins[0]
+            hyps.append(f"使用 Host/SNI={e_url} 直连源站 IP {o0}，确认是否绕过 CDN/WAF 并暴露额外端口。")
+    elif pattern == "openapi_or_sourcemap_surface":
+        if ctx.get("js_secret_hints"):
+            hyps.append(f"核查 {e_url} 中检出的 {len(ctx['js_secret_hints'])} 条脱敏密钥线索所属服务与权限边界。")
+        if ctx.get("sourcemap_comment_hints"):
+            hyps.append(f"审计 {e_url} SourceMap 注释线索（TODO/INTERNAL/BYPASS）对应的接口与逻辑。")
+        wl = (ctx.get("frontend_whitebox_summary") or {}).get("whitelist_paths") or []
+        if wl:
+            hyps.append(f"验证前端免鉴权白名单路径（示例：{', '.join(wl[:3])}）是否在后端缺失鉴权。")
+    elif pattern == "api_version_downgrade":
+        vers = ctx.get("version_coexistence") or []
+        hyps.append(f"对比 {e_url} 共存版本 {vers[:4]} 的鉴权与校验差异，测试旧版接口是否绕过新版限制。")
+    elif pattern == "c_to_b_vertical_bridge":
+        hyps.append(f"用低权 C 端会话访问 {t_url} 的管理/批量/导出端点，验证后端 API 是否严格校验角色。")
+    elif pattern == "nonprod_mirrors_prod":
+        hyps.append(f"先在弱防护测试入口 {e_url} 摸清接口/认证差异，再于授权范围内核查生产 {t_url}。")
+    elif pattern == "cors_or_bare_entry":
+        if ctx.get("cors_risk_hint"):
+            hyps.append(f"核查 {e_url} 跨源策略（{ctx['cors_risk_hint']}）是否允许携带凭据读取敏感响应。")
+    if not hyps:
+        hyps.append(f"核查 {e_url} 的鉴权边界、高危端点与默认配置（优先级 {ctx.get('priority_score', 0)}）。")
+    return hyps[:5]
+
+
+def build_ai_handoff_bundle(
+    store: SQLiteAssetStore,
+    project: str,
+    *,
+    limit: int = 30,
+    min_score: int = 0,
+    pattern: str | None = None,
+    exclude_false_positive: bool = True,
+) -> dict[str, Any]:
+    """Build Schema v3.1 live AI/loop_pentest handoff bundle ranked by attack paths + context packs."""
+    from .correlate import compute_expansion_funnel, synthesize_attack_paths
+    from .guardrail import redact_secrets
+
+    all_nodes = store.list_nodes(project, include_inferred=True)
+    by_id = {n["id"]: n for n in all_nodes}
+    edges = store.list_edges(project)
+
+    svc_endpoints: dict[str, list[dict[str, Any]]] = {}
+    cb_peers: dict[str, list[str]] = {}
+    env_peers: dict[str, list[str]] = {}
+    owner_peers: dict[str, list[str]] = {}
+    svc_auth_fields: dict[str, list[str]] = {}
+    svc_b_keywords: dict[str, list[str]] = {}
+    for e in edges:
+        rel = e.get("rel")
+        src, dst = by_id.get(e["src_id"]), by_id.get(e["dst_id"])
+        if not src or not dst:
+            continue
+        if rel == "exposes_endpoint" and src["kind"] == NodeKind.SERVICE.value and dst["kind"] == NodeKind.ENDPOINT.value:
+            svc_endpoints.setdefault(src["id"], []).append(dst)
+        elif rel == "discovered_by_clue" and src["kind"] == NodeKind.SERVICE.value and dst["kind"] == NodeKind.CLUE.value:
+            dp = dst.get("props") or {}
+            if dp.get("clue_noise"):
+                continue
+            ct = str(dp.get("clue_type") or "")
+            val = str(dp.get("value") or "").strip()
+            if ct == "auth_field_hint" and val:
+                svc_auth_fields.setdefault(src["id"], []).append(val)
+            elif ct == "b_side_keyword" and val:
+                svc_b_keywords.setdefault(src["id"], []).append(val)
+        elif rel in ("c_b_hint", "sso_linked"):
+            cb_peers.setdefault(src["id"], []).append(dst["canonical_key"])
+            cb_peers.setdefault(dst["id"], []).append(src["canonical_key"])
+        elif rel == "env_pair":
+            env_peers.setdefault(src["id"], []).append(dst["canonical_key"])
+            env_peers.setdefault(dst["id"], []).append(src["canonical_key"])
+        elif rel == "owner_match":
+            owner_peers.setdefault(src["id"], []).append(dst["canonical_key"])
+            owner_peers.setdefault(dst["id"], []).append(src["canonical_key"])
+
+    def _is_false_positive(node: dict[str, Any]) -> bool:
+        vfb = [x for x in ((node.get("props") or {}).get("verification_feedback") or []) if isinstance(x, dict)]
+        return bool(vfb and str(vfb[-1].get("verdict") or "") == "false_positive")
+
+    def _pack_for(node: dict[str, Any], aps_for_node: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        return build_service_context_pack(
+            node,
+            endpoints=svc_endpoints.get(node["id"]),
+            c_b_peers=cb_peers.get(node["id"]),
+            env_peers=env_peers.get(node["id"]),
+            owner_peers=owner_peers.get(node["id"]),
+            attack_paths=aps_for_node,
+            auth_fields=svc_auth_fields.get(node["id"]),
+            b_keywords=svc_b_keywords.get(node["id"]),
+        )
+
+    eff_limit = max(1, min(int(limit), 100))
+    all_aps = synthesize_attack_paths(store, project, limit=120)
+    if pattern:
+        all_aps = [a for a in all_aps if str(a.get("pattern") or "") == pattern]
+
+    targets: list[dict[str, Any]] = []
+    covered_ids: set[str] = set()
+    for ap in all_aps:
+        eid = ap["entry"]["id"]
+        tid = ap["target"]["id"]
+        en = by_id.get(eid)
+        tn = by_id.get(tid) or en
+        if not en or not tn:
+            continue
+        if exclude_false_positive and (_is_false_positive(en) or _is_false_positive(tn)):
+            continue
+        score = int(ap.get("score") or 0)
+        if score < min_score:
+            continue
+        covered_ids.add(eid)
+        covered_ids.add(tid)
+        ctx = _pack_for(en, [ap])
+        pat = str(ap.get("pattern") or "")
+        targets.append({
+            "target_id": ap["id"],
+            "source_kind": "attack_path",
+            "pattern": pat,
+            "title": ap.get("title", ""),
+            "severity": ap.get("severity", "medium"),
+            "score": score,
+            "confidence": int(ap.get("confidence") or 75),
+            "entry_url": en["canonical_key"],
+            "target_url": tn["canonical_key"],
+            "hops": ap.get("hops") or [],
+            "signals": ap.get("signals") or [],
+            "verification_hypotheses": _build_verification_hypotheses(pat, en, tn, ctx, ap),
+            "evidence_pointers": {
+                "entry_node_id": en["id"],
+                "target_node_id": tn["id"],
+                "endpoint_count": len(svc_endpoints.get(en["id"], [])),
+                "internal_dns_leaks": [s for s in (ap.get("signals") or []) if "dns_leak" in s or "sample=" in s][:5],
+            },
+            "feedback_endpoint": f"/api/v1/nodes/{en['id']}/verification-feedback",
+            "context_pack": ctx,
+        })
+        if len(targets) >= eff_limit:
+            break
+
+    # Backfill remaining slots with high-signal representative services not already covered by an attack path
+    if not pattern and len(targets) < eff_limit:
+        rem_svcs = [
+            n for n in all_nodes
+            if n["kind"] == NodeKind.SERVICE.value
+            and n.get("in_scope")
+            and n.get("is_representative")
+            and n["id"] not in covered_ids
+            and n.get("lifecycle") != "suppressed"
+            and n.get("liveness_tier") in (LivenessTier.BIZ_ALIVE.value, LivenessTier.AUTH_GATED.value)
+            and not (n.get("props") or {}).get("tarpit_suspected")
+            and not (exclude_false_positive and _is_false_positive(n))
+            and int(n.get("priority_score") or 0) >= min_score
+        ]
+        rem_svcs.sort(key=lambda x: (-int(x.get("priority_score") or 0), x["canonical_key"]))
+        for sn in rem_svcs:
+            ctx = _pack_for(sn, [])
+            targets.append({
+                "target_id": f"svc:{sn['id'][:12]}",
+                "source_kind": "high_signal_service",
+                "pattern": "standalone_alive",
+                "title": f"高信号存活代表服务 ({sn.get('liveness_tier')})",
+                "severity": "medium" if int(sn.get("priority_score") or 0) < 60 else "high",
+                "score": int(sn.get("priority_score") or 0),
+                "confidence": int(sn.get("confidence") or 80),
+                "entry_url": sn["canonical_key"],
+                "target_url": sn["canonical_key"],
+                "hops": [],
+                "signals": list(sn.get("priority_reasons") or [])[:8],
+                "verification_hypotheses": _build_verification_hypotheses("standalone_alive", sn, sn, ctx),
+                "evidence_pointers": {
+                    "entry_node_id": sn["id"],
+                    "target_node_id": sn["id"],
+                    "endpoint_count": len(svc_endpoints.get(sn["id"], [])),
+                },
+                "feedback_endpoint": f"/api/v1/nodes/{sn['id']}/verification-feedback",
+                "context_pack": ctx,
+            })
+            if len(targets) >= eff_limit:
+                break
+
+    bundle = {
+        "schema_version": "3.1",
+        "project": project,
+        "expansion_funnel": compute_expansion_funnel(store, project),
+        "target_count": len(targets),
+        "targets": targets,
+    }
+    return json.loads(redact_secrets(json.dumps(bundle, ensure_ascii=False)))
+
+
 def export_report_md(store: SQLiteAssetStore, project: str, out_path: str | Path) -> str:
     nodes = store.list_nodes(project)
     edges = store.list_edges(project)

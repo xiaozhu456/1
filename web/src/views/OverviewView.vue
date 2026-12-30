@@ -34,25 +34,64 @@ const scanStatus = ref<any>(null)
 const attackPaths = ref<any[]>([])
 const attackPathsByPattern = ref<Record<string, number>>({})
 const attackPathFilter = ref<string>('all')
+const funnel = ref<any>(null)
+const handoffLoading = ref(false)
 
 async function refresh() {
   if (!props.projectId) return
-  const [ov, top, ovl, ch, st, ap] = await Promise.all([
+  const [ov, top, ovl, ch, st, ap, fn] = await Promise.all([
     api.overview(props.projectId),
     api.listNodes(props.projectId, { kind: 'service', only_rep: false, hide_suppressed: true, limit: 10 }),
     api.overlaps(),
     api.listChanges(props.projectId, { digest_bucket: changeTab.value, limit: 100 }),
     api.getScanStatus(props.projectId).catch(() => null),
     api.listAttackPaths(props.projectId, { limit: 30 }).catch(() => ({ items: [], by_pattern: {} })),
+    api.getExpansionFunnel(props.projectId).catch(() => null),
   ])
   overview.value = ov
   scanStatus.value = st
+  funnel.value = fn
   attackPaths.value = ap?.items || []
   attackPathsByPattern.value = ap?.by_pattern || {}
   topAssets.value = (top?.items || []).slice().sort((a: any, b: any) => Number(b.priority_score || 0) - Number(a.priority_score || 0))
   overlaps.value = ovl
   changes.value = ch
   fanout.value = ov?.latest_run?.seed_fanout || {}
+}
+
+async function copyHandoffBundle() {
+  if (!props.projectId) return
+  handoffLoading.value = true
+  try {
+    const bundle = await api.getAiHandoffBundle(props.projectId, { limit: 30 })
+    const txt = JSON.stringify(bundle, null, 2)
+    await navigator.clipboard.writeText(txt)
+    ElMessage.success(`已复制 AI 喂料包（${bundle.target_count || 0} 个高信号目标，Schema v${bundle.schema_version}）`)
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '复制 AI 喂料包失败')
+  } finally {
+    handoffLoading.value = false
+  }
+}
+
+async function downloadHandoffBundle() {
+  if (!props.projectId) return
+  handoffLoading.value = true
+  try {
+    const bundle = await api.getAiHandoffBundle(props.projectId, { limit: 50 })
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${props.projectId}-ai-handoff-bundle.json`
+    a.click()
+    URL.revokeObjectURL(url)
+    ElMessage.success(`已下载 AI 喂料包（${bundle.target_count || 0} 个目标）`)
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '下载 AI 喂料包失败')
+  } finally {
+    handoffLoading.value = false
+  }
 }
 
 const filteredAttackPaths = computed(() =>
@@ -148,6 +187,32 @@ async function muteRule(row: any) {
         {{ scanStatus.state === 'running' ? `扫描进行中（${(scanStatus.runs?.running || 0) + (scanStatus.runs?.pending || 0)} 任务）` : scanStatus.state === 'queued' ? `排队中（${scanStatus.runs?.pending || 0}）` : `全部完成（空闲）· LLM ${scanStatus.ai_coverage?.analyzed_llm || 0}/${scanStatus.ai_coverage?.representative_alive || 0}` }}
       </el-tag>
       <span v-else style="margin-left:auto;font-size:12px;color:#64748b">点击「详情」查看完整证据</span>
+    </div>
+
+    <!-- 攻击面展开漏斗 & AI 喂料闭环 -->
+    <div v-if="funnel" class="card" style="padding:12px 14px;margin-bottom:14px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong style="color:#0f172a;font-size:13px">攻击面展开漏斗（喂给 AI 的高信号上下文）</strong>
+          <el-tag size="small" type="info">JS 覆盖 {{ funnel.js_probed }}/{{ funnel.js_in_scope_total }} ({{ funnel.js_coverage_pct }}%)</el-tag>
+          <el-tag size="small" type="warning">SourceMap {{ funnel.sourcemap_hits }}</el-tag>
+          <el-tag size="small" type="success">OpenAPI {{ funnel.openapi_endpoints }}</el-tag>
+          <el-tag size="small" type="danger">已核验源站 {{ funnel.verified_origins }}</el-tag>
+          <el-tag size="small" type="primary">内网 DNS 泄漏 {{ funnel.dns_leak_clues }}</el-tag>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <el-button size="small" type="primary" :loading="handoffLoading" @click="copyHandoffBundle">复制 AI 喂料包 ({{ funnel.ai_ready_targets }})</el-button>
+          <el-button size="small" plain :loading="handoffLoading" @click="downloadHandoffBundle">下载 JSON</el-button>
+        </div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;color:#475569">
+        <span>去重存活代表 <b>{{ funnel.alive_reps }}</b></span>
+        <span>已折叠 Tarpit <b>{{ funnel.tarpit_folded }}</b></span>
+        <span>管控台收割 <b>{{ funnel.consoles_harvested }}</b></span>
+        <span>鉴权白名单站点 <b>{{ funnel.auth_whitelist_services }}</b></span>
+        <span>高信号线索 <b>{{ funnel.high_signal_clues }}</b>（已折噪 {{ funnel.noisy_clues_folded }}）</span>
+        <span>合成攻击路径 <b style="color:#dc2626">{{ funnel.attack_paths_total }}</b></span>
+      </div>
     </div>
 
     <!-- 14 项能力实时态势条 -->
