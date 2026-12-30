@@ -300,7 +300,8 @@ def free_intel_task(
             for idx, base in enumerate(roots):
                 if idx > 0:
                     time.sleep(0.5)
-                hits = query_urlscan_search(base, api_key=api_key, size=100)
+                _px = str((proj.get("policy_json") or {}).get("proxy_url") or "").strip() or None
+                hits = query_urlscan_search(base, api_key=api_key, size=100, proxy_url=_px)
                 total_hits += len(hits)
                 for h in hits:
                     dom = normalize_domain(h.get("domain") or "")

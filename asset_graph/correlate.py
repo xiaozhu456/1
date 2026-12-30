@@ -968,6 +968,29 @@ def _is_usable_service(n: dict[str, Any]) -> bool:
     return True
 
 
+def compute_pattern_priors(store: SQLiteAssetStore, project: str) -> dict[str, dict[str, Any]]:
+    """Bayesian-smoothed feedback priors from analyst/AI verification verdicts (zero cold-start bias)."""
+    stats: dict[str, dict[str, int]] = defaultdict(lambda: {"confirmed": 0, "fp": 0, "inconclusive": 0})
+    for n in store.list_nodes(project, NodeKind.SERVICE):
+        vfb = [x for x in ((n.get("props") or {}).get("verification_feedback") or []) if isinstance(x, dict)]
+        if not vfb:
+            continue
+        verdict = str(vfb[-1].get("verdict") or "")
+        cat = str(n.get("asset_category") or "unknown")
+        if verdict == "confirmed_vuln":
+            stats[cat]["confirmed"] += 1
+        elif verdict == "false_positive":
+            stats[cat]["fp"] += 1
+        else:
+            stats[cat]["inconclusive"] += 1
+    out: dict[str, dict[str, Any]] = {}
+    for k, v in stats.items():
+        total = v["confirmed"] + v["fp"]
+        delta = round(max(-0.15, min(0.15, ((v["confirmed"] + 1) / (total + 2)) - 0.5)), 4) if total > 0 else 0.0
+        out[k] = {**v, "delta_ratio": delta}
+    return out
+
+
 def synthesize_attack_paths(
     store: SQLiteAssetStore,
     project: str,
@@ -1503,7 +1526,75 @@ def synthesize_attack_paths(
             "next_step": f"核查 {sn['canonical_key']} ({', '.join(signals)}) 的默认配置、未授权访问或跨源凭据读取边界。",
         })
 
+    # Multi-hop composite chains (Wave 2): 2-hop bridges combining high-signal atomic paths
+    base_paths = list(raw_paths.values())
+    np_by_target: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    orig_by_entry: dict[str, dict[str, Any]] = {}
+    cb_by_entry: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    ver_by_entry: dict[str, dict[str, Any]] = {}
+    for bp in base_paths:
+        pat = bp["pattern"]
+        if pat == "nonprod_mirrors_prod":
+            np_by_target[bp["target"]["id"]].append(bp)
+        elif pat == "verified_origin_bypass":
+            orig_by_entry[bp["entry"]["id"]] = bp
+        elif pat == "c_to_b_vertical_bridge":
+            cb_by_entry[bp["entry"]["id"]].append(bp)
+        elif pat == "api_version_downgrade":
+            ver_by_entry[bp["entry"]["id"]] = bp
+
+    for t_id, np_list in np_by_target.items():
+        orig_p = orig_by_entry.get(t_id)
+        if not orig_p:
+            continue
+        np_p = np_list[0]
+        score = min(100, max(np_p["score"], orig_p["score"]) + 5)
+        _add_path({
+            "id": f"ap:nonprod_to_origin_chain:{np_p['entry']['id'][:8]}:{orig_p['target']['id'][:8]}",
+            "pattern": "nonprod_to_origin_chain",
+            "title": "复合链：测试/灰度入口 → 生产镜像 → 直连源站绕 CDN",
+            "severity": "critical",
+            "score": score,
+            "confidence": 88,
+            "entry": np_p["entry"],
+            "target": orig_p["target"],
+            "hops": list(np_p.get("hops") or []) + list(orig_p.get("hops") or []),
+            "signals": list(dict.fromkeys(list(np_p.get("signals") or [])[:2] + list(orig_p.get("signals") or [])[:2])),
+            "next_step": f"先在弱防护入口 {np_p['entry']['url']} 验证接口/漏洞，再通过已核验源站直连验证生产 {orig_p['target']['url']}。",
+        })
+
+    for e_id, cb_list in cb_by_entry.items():
+        for cb_p in cb_list:
+            ver_p = ver_by_entry.get(cb_p["target"]["id"])
+            if not ver_p:
+                continue
+            score = min(100, max(cb_p["score"], ver_p["score"]) + 6)
+            _add_path({
+                "id": f"ap:c_to_b_plus_version_gap:{cb_p['entry']['id'][:8]}:{ver_p['target']['id'][:8]}",
+                "pattern": "c_to_b_plus_version_gap",
+                "title": "复合链：C 端低权 → B 端管理面 → 旧版 API 鉴权降级",
+                "severity": "critical",
+                "score": score,
+                "confidence": 85,
+                "entry": cb_p["entry"],
+                "target": ver_p["target"],
+                "hops": list(cb_p.get("hops") or []) + list(ver_p.get("hops") or []),
+                "signals": list(dict.fromkeys(list(cb_p.get("signals") or [])[:2] + list(ver_p.get("signals") or [])[:2])),
+                "next_step": f"使用 {cb_p['entry']['url']} 低权会话优先验证 {ver_p['target']['url']} 旧版本端点是否存在垂直越权绕过。",
+            })
+
+    # Apply Bayesian feedback prior delta per entry asset_category (zero change when no feedback exists)
+    priors = compute_pattern_priors(store, project)
     paths = list(raw_paths.values())
+    if priors:
+        for p_item in paths:
+            e_node = by_id.get(p_item["entry"]["id"])
+            cat = str((e_node or {}).get("asset_category") or "unknown")
+            pr_info = priors.get(cat)
+            if pr_info and pr_info["delta_ratio"]:
+                adj = int(round(pr_info["delta_ratio"] * 80))
+                p_item["score"] = max(1, min(100, int(p_item["score"]) + adj))
+
     paths.sort(key=lambda x: (-int(x["score"]), -int(x["confidence"]), x["pattern"], x["entry"]["url"], x["target"]["url"]))
     return paths[: max(1, int(limit))]
 
@@ -1560,6 +1651,50 @@ def compute_expansion_funnel(store: SQLiteAssetStore, project: str) -> dict[str,
     ai_ready_ids = {ap["entry"]["id"] for ap in aps} | {ap["target"]["id"] for ap in aps} | {s["id"] for s in alive_reps}
     js_cov_pct = round((len(probed_js) / len(in_scope_js) * 100.0), 1) if in_scope_js else 0.0
 
+    # Wave 4 anti-vanity efficiency KPIs
+    suppressed_svcs = sum(1 for s in svcs if s.get("lifecycle") == "suppressed")
+    raw_total = len(svcs) + len(clues)
+    noise_reduction_pct = round(((tarpit_folded + noisy_clues + suppressed_svcs) / max(1, raw_total)) * 100.0, 1)
+
+    in_scope_reps = [s for s in svcs if _node_in_scope(s) and s.get("is_representative")]
+    def _is_hs(n: dict[str, Any]) -> bool:
+        pr = n.get("props") or {}
+        if pr.get("tarpit_suspected"):
+            return False
+        t = str(n.get("liveness_tier") or "")
+        if t in (LivenessTier.BIZ_ALIVE.value, LivenessTier.AUTH_GATED.value):
+            return True
+        if str(n.get("status_class") or "") == StatusClass.BARE_SERVER_404.value:
+            return True
+        if str(pr.get("http_substate") or "") == "upstream_down_502_504":
+            return True
+        return t == LivenessTier.TCP_ONLY.value and bool(str(pr.get("tcp_banner") or "").strip())
+    hs_reps = sum(1 for s in in_scope_reps if _is_hs(s))
+    ai_waste_avoided_pct = round(((len(in_scope_reps) - hs_reps) / max(1, len(in_scope_reps))) * 100.0, 1) if in_scope_reps else 0.0
+
+    fb_confirmed = 0
+    fb_fp = 0
+    fb_inc = 0
+    for s in svcs:
+        vfb = [x for x in ((s.get("props") or {}).get("verification_feedback") or []) if isinstance(x, dict)]
+        if not vfb:
+            continue
+        vd = str(vfb[-1].get("verdict") or "")
+        if vd == "confirmed_vuln":
+            fb_confirmed += 1
+        elif vd == "false_positive":
+            fb_fp += 1
+        else:
+            fb_inc += 1
+    fb_total = fb_confirmed + fb_fp + fb_inc
+    total_reqs = 0
+    try:
+        for r in store.list_scan_runs(project, limit=200):
+            total_reqs += int(r.get("requests_used") or 0)
+    except Exception:
+        total_reqs = 0
+    paths_per_100_reqs = round((len(aps) / max(1, total_reqs)) * 100.0, 2) if total_reqs > 0 else 0.0
+
     return {
         "discovered_domains": len(doms),
         "discovered_ips": len(ips),
@@ -1582,6 +1717,17 @@ def compute_expansion_funnel(store: SQLiteAssetStore, project: str) -> dict[str,
         "attack_paths_total": len(aps),
         "attack_paths_by_pattern": dict(by_pattern),
         "ai_ready_targets": len(ai_ready_ids),
+        "total_requests_used": total_reqs,
+        "paths_per_100_reqs": paths_per_100_reqs,
+        "noise_reduction_pct": noise_reduction_pct,
+        "ai_waste_avoided_pct": ai_waste_avoided_pct,
+        "feedback_stats": {
+            "confirmed_vuln": fb_confirmed,
+            "false_positive": fb_fp,
+            "inconclusive": fb_inc,
+            "total": fb_total,
+            "feedback_rate_pct": round((fb_total / max(1, len(ai_ready_ids))) * 100.0, 1) if ai_ready_ids else 0.0,
+        },
     }
 
 

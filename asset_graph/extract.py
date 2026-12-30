@@ -45,11 +45,57 @@ _REACT_ROUTE_RE = re.compile(r"""<Route\b[^>]{0,160}\bpath\s*=\s*['"](/[A-Za-z0-
 _TOKEN_STORAGE_RE = re.compile(r"\b(localStorage|sessionStorage|document\.cookie|wx\.getStorageSync|uni\.getStorageSync)\b")
 _TOKEN_HEADER_RE = re.compile(r"""['"](Authorization|X-Token|X-Access-Token|X-Auth-Token|Token|Satoken)['"]\s*[:=]""", re.IGNORECASE)
 _ENV_CONFIG_RE = re.compile(r"""\b((?:VUE_APP|VITE|REACT_APP|NEXT_PUBLIC|NUXT_PUBLIC)_[A-Z0-9_]{2,48})\s*[:=]\s*['"]([^'"]{1,200})['"]""")
-_WINDOW_ENV_BLOCK_RE = re.compile(
-    r"""window\.(?:__?env__?|ENV|__ENV__|__RUNTIME_CONFIG__|__APP_CONFIG__|config)\s*=\s*(\{[^{}]{1,8000}\})""",
+_WINDOW_ENV_PREFIX_RE = re.compile(
+    r"""window\.([A-Za-z0-9_$]{0,36}(?:config|env)[A-Za-z0-9_$]{0,20})\s*=\s*\{""",
     re.IGNORECASE,
 )
 _KV_ENTRY_RE = re.compile(r"""['"]?([A-Za-z_][A-Za-z0-9_]{1,48})['"]?\s*[:=]\s*['"]([^'"]{1,200})['"]""")
+
+
+def _extract_balanced_brace_object(text: str, open_idx: int, max_len: int = 16384) -> str:
+    """Safely extract a balanced `{...}` object slice starting at `open_idx` (handles quoted strings)."""
+    n = min(len(text), open_idx + max_len)
+    depth = 0
+    in_str = ""
+    escaped = False
+    for i in range(open_idx, n):
+        ch = text[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_str:
+                in_str = ""
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_idx : i + 1]
+    return ""
+
+
+def _flatten_config_dict(obj: dict[str, Any], prefix: str, out: dict[str, str], *, depth: int = 0, limit: int = 50) -> None:
+    if depth > 3 or len(out) >= limit:
+        return
+    for raw_k, raw_v in obj.items():
+        if len(out) >= limit:
+            break
+        k = str(raw_k or "").strip()
+        if not k:
+            continue
+        full_k = f"{prefix}.{k}" if prefix else k
+        if isinstance(raw_v, dict):
+            _flatten_config_dict(raw_v, full_k, out, depth=depth + 1, limit=limit)
+        elif isinstance(raw_v, (str, int, float, bool)):
+            if _SECRET_ENV_KEY_RE.search(full_k):
+                out[full_k] = "[REDACTED]"
+            else:
+                out[full_k] = redact_secrets(str(raw_v))[:200]
 _ERR_CODE_DICT_RE = re.compile(r"""['"]?(\d{4,6})['"]?\s*:\s*['"]([^'"]{2,120})['"]""")
 _ERR_MSG_OBJ_RE = re.compile(r"""\bcode\s*:\s*['"]?(\d{4,6})['"]?\s*,\s*(?:msg|message)\s*:\s*['"]([^'"]{2,120})['"]""")
 _CALLBACK_PARAM_RE = re.compile(r"\b(redirect_uri|callbackUrl|callback_url|notifyUrl|notify_url|returnUrl|return_url|next_url|redirectUrl)\b")
@@ -532,14 +578,40 @@ def extract_js_clues(base_service_url: str, js_text: str, *, js_url: str = "") -
                 env_config_map[k] = "[REDACTED]"
             else:
                 env_config_map[k] = redact_secrets(v)
-        for blk in _WINDOW_ENV_BLOCK_RE.findall(win):
-            for k, v in _KV_ENTRY_RE.findall(blk):
-                if len(env_config_map) >= 40:
-                    break
-                if _SECRET_ENV_KEY_RE.search(k):
-                    env_config_map[k] = "[REDACTED]"
-                else:
-                    env_config_map[k] = redact_secrets(v)
+        for m_env in _WINDOW_ENV_PREFIX_RE.finditer(win):
+            if len(env_config_map) >= 50:
+                break
+            brace_pos = win.find("{", m_env.start())
+            if brace_pos < 0:
+                continue
+            blk = _extract_balanced_brace_object(win, brace_pos)
+            if not blk:
+                continue
+            parsed_obj: dict[str, Any] | None = None
+            try:
+                cand_obj = json.loads(blk)
+                if isinstance(cand_obj, dict):
+                    parsed_obj = cand_obj
+            except Exception:
+                parsed_obj = None
+            if parsed_obj is not None:
+                _flatten_config_dict(parsed_obj, "", env_config_map, limit=50)
+            else:
+                for k, v in _KV_ENTRY_RE.findall(blk):
+                    if len(env_config_map) >= 50:
+                        break
+                    if _SECRET_ENV_KEY_RE.search(k):
+                        env_config_map[k] = "[REDACTED]"
+                    else:
+                        env_config_map[k] = redact_secrets(v)
+    for ev_val in env_config_map.values():
+        if not ev_val or ev_val == "[REDACTED]" or "://" not in ev_val:
+            continue
+        sp_ev = safe_urlsplit(ev_val)
+        if sp_ev and sp_ev.hostname:
+            ev_h = sp_ev.hostname.lower().rstrip(".")
+            if "." in ev_h and not ev_h.endswith((".googleapis.com", ".gstatic.com", ".sentry.io", ".w3.org")):
+                env_hosts.add(ev_h)
 
     err_dict_seen: dict[str, str] = {}
     for win in scan_windows:

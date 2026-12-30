@@ -384,7 +384,7 @@ def cli_tool_task(
             base = normalize_domain(target) if target.strip() else (_project_root_domains_for_intel(store, proj) or [""])[0]
             if not base:
                 raise ValueError("gau requires a root domain")
-            res = run_gau(base, providers=str(opts.get("providers") or "wayback,otx,urlscan"), timeout=int(opts.get("timeout") or 120))
+            res = run_gau(base, providers=str(opts.get("providers") or "wayback,otx,urlscan"), timeout=int(opts.get("timeout") or 120), proxy_url=proxy_url)
             js_added = 0
             legacy_added = 0
             for h in res["hits"]:

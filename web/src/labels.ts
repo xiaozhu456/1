@@ -217,6 +217,8 @@ export const ATTACK_PATH_PATTERN_LABEL: Record<string, string> = {
   api_version_downgrade: '多版本鉴权降级',
   internal_dns_topology_bridge: '内网DNS拓扑桥',
   cors_or_bare_entry: 'CORS/裸露入口',
+  nonprod_to_origin_chain: '复合：灰度→源站',
+  c_to_b_plus_version_gap: '复合：C→B→旧版API',
   standalone_alive: '高信号代表服务',
 }
 

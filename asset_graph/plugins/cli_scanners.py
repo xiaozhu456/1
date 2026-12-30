@@ -662,6 +662,7 @@ def run_gau(
     threads: int = 4,
     timeout: int = 120,
     max_results: int = 500,
+    proxy_url: str | None = None,
     tool_dir: str | None = None,
 ) -> dict[str, Any]:
     """Run `gau` (Wayback/OTX/URLScan by default; avoids slow CommonCrawl stalls) for historical URLs."""
@@ -678,7 +679,9 @@ def run_gau(
         cmd += ["--providers", providers.strip()]
     if include_subs:
         cmd.append("--subs")
-    rc, stdout, stderr = _run_bounded(cmd, timeout=eff_timeout)
+    px = (proxy_url or "").strip()
+    extra_env = {"HTTP_PROXY": px, "HTTPS_PROXY": px} if px else None
+    rc, stdout, stderr = _run_bounded(cmd, timeout=eff_timeout, extra_env=extra_env)
     return {
         "tool": "gau",
         "domain": base,

@@ -1021,10 +1021,12 @@ class AssetGraphRunner:
         if is_transient_fail and prev_tier in (LivenessTier.BIZ_ALIVE.value, LivenessTier.AUTH_GATED.value) and prev_fails < 1:
             self.store.upsert_node(
                 project, NodeKind.SERVICE, svc_key,
-                props_patch={"last_transient_error": root_resp.error_kind},
+                props_patch={"last_transient_error": root_resp.error_kind, "stale_transient": True},
             )
             self.store.record_probe_health(svc_id, run_id, project, reachable=False)
             return
+        if not is_transient_fail:
+            props_patch["stale_transient"] = False
 
         self.store.upsert_node(
             project, NodeKind.SERVICE, svc_key,

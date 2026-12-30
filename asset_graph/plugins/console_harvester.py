@@ -105,6 +105,8 @@ def harvest_console_inventory(
     endpoints: list[dict[str, Any]] = []
     clues: list[dict[str, str]] = []
     harvested_sources: list[str] = []
+    auth_blocked = 0
+    not_found = 0
 
     seen_dom: set[str] = set()
     seen_ip: set[str] = set()
@@ -113,9 +115,18 @@ def harvest_console_inventory(
     seen_clue: set[Any] = set()
 
     def _get(path: str) -> Any:
+        nonlocal auth_blocked, not_found
         url = f"{svc_key}{path}"
         resp = fetch_http_pinned(url, guard=guard, max_bytes=max_bytes, resolver=resolver)
-        if resp.error_kind != "ok" or resp.status != 200 or not resp.body:
+        if resp.error_kind != "ok":
+            return None
+        if resp.status in (401, 403):
+            auth_blocked += 1
+            return None
+        if resp.status == 404:
+            not_found += 1
+            return None
+        if resp.status != 200 or not resp.body:
             return None
         return _parse_json_dict_or_list(resp.body, resp.content_type)
 
@@ -471,6 +482,8 @@ def harvest_console_inventory(
         "services": services,
         "endpoints": endpoints,
         "clues": clues,
+        "auth_blocked": auth_blocked,
+        "not_found": not_found,
         "total_items": len(domains) + len(ips) + len(services) + len(endpoints) + len(clues),
     }
 

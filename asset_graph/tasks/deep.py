@@ -222,6 +222,8 @@ def console_harvest_task(run_id: str, project_id: str, max_services: int = 15) -
 
     harvested = 0
     total_items = 0
+    auth_blocked_total = 0
+    not_found_total = 0
     ingested_totals = {"clues": 0, "domains": 0, "ips": 0, "services": 0, "endpoints": 0}
     for n in cands[: max(1, min(int(max_services), 30))]:
         pr = n.get("props") or {}
@@ -238,6 +240,8 @@ def console_harvest_task(run_id: str, project_id: str, max_services: int = 15) -
             if kw in blob_low and kw not in techs:
                 techs.append(kw)
         res = harvest_console_inventory(n["canonical_key"], techs, guard=guard, resolver=resolver)
+        auth_blocked_total += int(res.get("auth_blocked") or 0)
+        not_found_total += int(res.get("not_found") or 0)
         if res.get("total_items", 0) > 0:
             harvested += 1
             total_items += int(res["total_items"])
@@ -250,6 +254,8 @@ def console_harvest_task(run_id: str, project_id: str, max_services: int = 15) -
         "source": "console_harvest",
         "scanned": min(len(cands), max_services),
         "harvested": harvested,
+        "auth_blocked": auth_blocked_total,
+        "not_found": not_found_total,
         "total_items": total_items,
         "ingested": ingested_totals,
     }
@@ -338,8 +344,10 @@ def js_enrich_task(run_id: str, project_id: str, max_js: int = 120) -> dict[str,
     secrets_found = 0
     sm_detected = 0
     intel_merged = 0
+    bundles_changed = 0
     extract_errors = 0
     last_extract_error = ""
+    new_env_domains: list[str] = []
     _SMAP_RE = re.compile(r"//[#@]\s*sourceMappingURL=([^\s\"'<>]{1,200})", re.IGNORECASE)
     now_iso = datetime.now(timezone.utc).isoformat()
     batch_limit = max(1, min(int(max_js), 250))
@@ -362,7 +370,17 @@ def js_enrich_task(run_id: str, project_id: str, max_js: int = 120) -> dict[str,
             "js_enrich_tried_at": now_iso,
         }
         if resp.status == 200 and resp.body:
-            jpatch["sha256"] = hashlib.sha256(resp.body).hexdigest()[:16]
+            old_sha = str((jn.get("props") or {}).get("sha256") or "")
+            new_sha = hashlib.sha256(resp.body).hexdigest()[:16]
+            jpatch["sha256"] = new_sha
+            if old_sha and old_sha != new_sha:
+                bundles_changed += 1
+                store.record_change(
+                    project_id, run_id, jn["id"], f"{run_id}:{jn['id']}:js_changed:{new_sha}",
+                    ChangeType.JS_BUNDLE_CHANGED, ChangeSeverity.HIGH,
+                    f"JS bundle 内容变更: {url[:120]} ({old_sha} → {new_sha})",
+                    {"js_url": url, "old_sha256": old_sha, "new_sha256": new_sha},
+                )
             text = decode_body(resp.body, resp.content_type)
             sm = _SMAP_RE.search(text[-4096:])
             if sm:
@@ -422,6 +440,10 @@ def js_enrich_task(run_id: str, project_id: str, max_js: int = 120) -> dict[str,
                     for eh in (jclues.env_hosts or [])[:10]:
                         cid, _ = store.upsert_node(project_id, NodeKind.CLUE, normalize_clue_key(ClueType.ENV_HOST, eh), scope_status=ScopeStatus.IN_SCOPE, source="extract_js", props_patch={"clue_type": ClueType.ENV_HOST.value, "value": eh})
                         store.upsert_edge(project_id, svc_node["id"], cid, EdgeRel.DISCOVERED_BY_CLUE, "extract_js", url[:80])
+                        eh_dom = normalize_domain(eh)
+                        if eh_dom and guard.classify_host(eh_dom) == ScopeStatus.IN_SCOPE and not store.get_node_by_key(project_id, NodeKind.DOMAIN, eh_dom):
+                            if eh_dom not in new_env_domains:
+                                new_env_domains.append(eh_dom)
                 except Exception as exc:
                     extract_errors += 1
                     last_extract_error = f"{type(exc).__name__}: {exc}"[:160]
@@ -467,6 +489,18 @@ def js_enrich_task(run_id: str, project_id: str, max_js: int = 120) -> dict[str,
                     last_extract_error = f"{type(exc).__name__}: {exc}"[:160]
         store.upsert_node(project_id, NodeKind.JS_ASSET, url, props_patch=jpatch)
     remaining_unprobed = max(0, len(all_js) - batch_limit)
+    env_backfilled_run_id: str | None = None
+    if new_env_domains and bool((proj.get("policy_json") or {}).get("auto_env_backfill", True)):
+        from .common import get_redis
+        from .scan import run_scan_task
+        try:
+            if get_redis().set(f"ag:envbackfill:{project_id}", "1", nx=True, ex=21600):
+                env_backfilled_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="import")
+                for ed in new_env_domains[:30]:
+                    store.enqueue_frontier(project_id, env_backfilled_run_id, "domain", ed, depth=0, priority=8, source_ref="env_config_backfill", trigger_reason="env_config_auto_enqueue")
+                run_scan_task.delay(env_backfilled_run_id, project_id, "incremental")
+        except Exception:
+            env_backfilled_run_id = None
     if ep_added or secrets_found or sm_detected or intel_merged:
         recorrelate_task.delay(project_id)
     stats = {
@@ -479,6 +513,9 @@ def js_enrich_task(run_id: str, project_id: str, max_js: int = 120) -> dict[str,
         "fetch_errors": fetch_errors,
         "ep_added": ep_added,
         "intel_merged": intel_merged,
+        "bundles_changed": bundles_changed,
+        "env_backfill_domains": len(new_env_domains[:30]) if env_backfilled_run_id else 0,
+        "env_backfill_run_id": env_backfilled_run_id,
         "extract_errors": extract_errors,
         "last_extract_error": last_extract_error,
         "secrets_found": secrets_found,

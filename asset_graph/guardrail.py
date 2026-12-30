@@ -65,15 +65,16 @@ _SECRET_PATTERNS = (
     re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{5,}"),
     re.compile(r'(?i)(["\']?(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|secret|password|passwd|client[_-]?secret|private[_-]?key)["\']?\s*[:=]\s*["\']?)([^"\'\s,&;}\]]{4,})'),
     re.compile(r"(?i)\b(cookie|set-cookie)\s*:\s*[^\r\n]+"),
-    re.compile(r"\b(?:AKIA[0-9A-Z]{16}|sk_(?:live|test)_[A-Za-z0-9]{10,}|ghp_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_\-]{16,}|xox[baprs]-[A-Za-z0-9\-]{10,})\b"),
+    re.compile(r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|sk_(?:live|test)_[A-Za-z0-9]{10,}|gh[posr]_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_\-]{16,}|xox[baprs]-[A-Za-z0-9\-]{10,})\b"),
     re.compile(r"""(?i)([?&](?:api[_-]?key|apikey|key|token|access[_-]?token|auth[_-]?token|secret|password|passwd|pass|sig|x-api-key)=)([^&#\s'"`]+)"""),
     re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"),
     re.compile(r"\bSG\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\b"),
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]{0,2048}?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
 )
 
 
 def redact_secrets(text: str) -> str:
-    """Replace credentials, cookies, JWTs, URL query secrets, and common secrets with `[REDACTED]`."""
+    """Replace credentials, cookies, JWTs, URL query secrets, private keys, and common tokens with `[REDACTED]`."""
     if not text:
         return text
     out = _SECRET_PATTERNS[0].sub(r"\1[REDACTED]", text)
@@ -84,6 +85,7 @@ def redact_secrets(text: str) -> str:
     out = _SECRET_PATTERNS[5].sub(r"\1[REDACTED]", out)
     out = _SECRET_PATTERNS[6].sub("[REDACTED_GCP_KEY]", out)
     out = _SECRET_PATTERNS[7].sub("[REDACTED_SENDGRID_KEY]", out)
+    out = _SECRET_PATTERNS[8].sub("[REDACTED_PRIVATE_KEY]", out)
     return out
 
 

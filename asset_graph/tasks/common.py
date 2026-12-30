@@ -144,6 +144,8 @@ _AUTO_REENTRY_PREFIXES = (
     "idb_auto_",
     "otx_auto_",
     "passive_auto_",
+    "env_config_auto_",
+    "gau_auto_",
 )
 
 

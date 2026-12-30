@@ -325,3 +325,46 @@ def project_ai_handoff_bundle(
         exclude_false_positive=exclude_false_positive,
         compact=compact,
     )
+
+
+@router.get("/api/v1/projects/{pid}/cross-project-hints")
+def project_cross_project_hints(pid: str, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    """Read-only cross-project asset-family overlap hints (cert org / favicon / shared hosts)."""
+    store = get_store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    my_orgs: set[str] = set()
+    my_favs: set[str] = set()
+    for n in store.list_nodes(pid, NodeKind.CERT):
+        org = str((n.get("props") or {}).get("subject_o") or "").strip().lower()
+        if org and org not in ("let's encrypt", "digicert inc", "sectigo limited", "globalsign nv-sa", "amazon", "cloudflare, inc.", "google trust services"):
+            my_orgs.add(org)
+    for n in store.list_nodes(pid, NodeKind.SERVICE):
+        fav = str((n.get("props") or {}).get("favicon_mmh3") or "").strip()
+        if fav and fav not in ("0", "-0"):
+            my_favs.add(fav)
+    family_matches: list[dict[str, Any]] = []
+    for other in store.list_projects():
+        if other["id"] == pid:
+            continue
+        shared_orgs: set[str] = set()
+        shared_favs: set[str] = set()
+        if my_orgs:
+            for n in store.list_nodes(other["id"], NodeKind.CERT):
+                org = str((n.get("props") or {}).get("subject_o") or "").strip().lower()
+                if org in my_orgs:
+                    shared_orgs.add(org)
+        if my_favs:
+            for n in store.list_nodes(other["id"], NodeKind.SERVICE):
+                fav = str((n.get("props") or {}).get("favicon_mmh3") or "").strip()
+                if fav in my_favs:
+                    shared_favs.add(fav)
+        if shared_orgs or shared_favs:
+            family_matches.append({
+                "other_project_id": other["id"],
+                "other_project_name": other["name"],
+                "shared_cert_orgs": sorted(shared_orgs)[:10],
+                "shared_favicons": sorted(shared_favs)[:10],
+            })
+    overlaps = [o for o in store.list_cross_project_overlaps() if pid in (o.get("project_ids") or [])][:30]
+    return {"project_id": pid, "family_matches": family_matches, "node_overlaps": overlaps}

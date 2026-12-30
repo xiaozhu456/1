@@ -213,6 +213,12 @@ async function muteRule(row: any) {
         <span>高信号线索 <b>{{ funnel.high_signal_clues }}</b>（已折噪 {{ funnel.noisy_clues_folded }}）</span>
         <span>合成攻击路径 <b style="color:#dc2626">{{ funnel.attack_paths_total }}</b></span>
       </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px 18px;font-size:11px;color:#64748b;margin-top:6px;padding-top:6px;border-top:1px dashed #e2e8f0">
+        <span>信息效率：<b>{{ funnel.paths_per_100_reqs ?? 0 }}</b> 路径/100请求</span>
+        <span>综合降噪率：<b>{{ funnel.noise_reduction_pct ?? 0 }}%</b></span>
+        <span>AI 省废比：<b>{{ funnel.ai_waste_avoided_pct ?? 0 }}%</b></span>
+        <span>验证回流：<b>{{ funnel.feedback_stats?.confirmed_vuln || 0 }}</b> 确认 / <b>{{ funnel.feedback_stats?.false_positive || 0 }}</b> 误报（覆盖 {{ funnel.feedback_stats?.feedback_rate_pct ?? 0 }}%）</span>
+      </div>
     </div>
 
     <!-- 14 项能力实时态势条 -->

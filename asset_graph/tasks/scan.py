@@ -244,28 +244,29 @@ def run_scan_task(run_id: str, project_id: str, mode: str = "incremental") -> di
                 else:
                     rc.delete(f"ag:autopivot:{project_id}")
 
-        # 7) P2: Auto JS status backfill + jsluice AST extraction (12h cooldown, max 60 JS)
+        # 7) P2+: Auto JS status backfill + extract_js_clues + jsluice AST extraction (12h cooldown, max 120 JS)
         if bool(policy.get("auto_jsluice", True)) and rc.set(f"ag:autojsluice:{project_id}", "1", nx=True, ex=43200):
             js_run = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
             store.update_scan_run(js_run, status=ScanStatus.PENDING, stats={"source": "js_enrich"})
-            js_enrich_task.delay(js_run, project_id, 60)
+            js_enrich_task.delay(js_run, project_id, 120)
             auto_chained.append("js_enrich")
 
-        # 8) P2: Auto SourceMap first-party source & comment mining (24h cooldown, max 25 maps)
+        # 8) P2+: Auto SourceMap explicit + blind first-party mining (24h cooldown, max 40 maps)
         if bool(policy.get("auto_sourcemap", True)) and rc.set(f"ag:autosmap:{project_id}", "1", nx=True, ex=86400):
             sm_cands = [
                 n for n in store.list_nodes(project_id, NodeKind.JS_ASSET)
                 if (n.get("props") or {}).get("sourcemap_url")
+                or (n.get("in_scope") and int((n.get("props") or {}).get("http_status") or 0) == 200)
             ]
             if sm_cands:
                 sm_run = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
                 store.update_scan_run(sm_run, status=ScanStatus.PENDING, stats={"source": "sourcemap_harvest"})
-                sourcemap_harvest_task.delay(sm_run, project_id, 25)
+                sourcemap_harvest_task.delay(sm_run, project_id, 40)
                 auto_chained.append("sourcemap_harvest")
             else:
                 rc.delete(f"ag:autosmap:{project_id}")
 
-        # 9) P2: Auto read-only console inventory harvest (24h cooldown, max 15 consoles)
+        # 9) P2+: Auto read-only console inventory harvest (24h cooldown, max 20 consoles)
         if bool(policy.get("auto_console_harvest", True)) and rc.set(f"ag:autoconsole:{project_id}", "1", nx=True, ex=86400):
             c_cats = {"ops_console", "monitoring_apm", "registry_config", "mq_console", "cicd", "api_gateway", "db_ui"}
             has_console = any(
@@ -275,10 +276,22 @@ def run_scan_task(run_id: str, project_id: str, mode: str = "incremental") -> di
             if has_console:
                 ch_run = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
                 store.update_scan_run(ch_run, status=ScanStatus.PENDING, stats={"source": "console_harvest"})
-                console_harvest_task.delay(ch_run, project_id, 15)
+                console_harvest_task.delay(ch_run, project_id, 20)
                 auto_chained.append("console_harvest")
             else:
                 rc.delete(f"ag:autoconsole:{project_id}")
+
+        # 10) Wave 3: Low-frequency historical archive mining via gau (24h cooldown, root domains only)
+        if bool(policy.get("auto_gau", True)) and rc.set(f"ag:autogau:{project_id}", "1", nx=True, ex=86400):
+            from ..plugins.cli_scanners import detect_cli_tools
+            roots = _project_root_domains_for_intel(store, proj)
+            if roots and detect_cli_tools().get("gau", {}).get("available"):
+                gau_run = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
+                store.update_scan_run(gau_run, status=ScanStatus.PENDING, stats={"tool": "gau"})
+                cli_tool_task.delay(gau_run, project_id, "gau", roots[0], {"providers": "wayback,otx,urlscan", "timeout": 90}, False)
+                auto_chained.append("gau")
+            else:
+                rc.delete(f"ag:autogau:{project_id}")
     if auto_chained:
         res["auto_chained_cli"] = auto_chained
     if selection_summary is not None or auto_chained:

@@ -1689,11 +1689,13 @@ class PGAssetStore:
         with self._session() as s:
             pid = self._pid(s, project)
             locked_ids = list(s.execute(select(Cluster.id).where(Cluster.project_id == pid, Cluster.manual_locked.is_(True))).scalars().all())
+            # Keep previous is_representative flags during rebuild so concurrent overview reads never flash 0;
+            # cluster_services atomically overwrites cluster_id & is_representative for every node immediately after.
             if locked_ids:
-                s.execute(text("UPDATE nodes SET cluster_id=NULL, is_representative=FALSE WHERE project_id=:pid AND (cluster_id IS NULL OR cluster_id != ALL(:lids))"), {"pid": pid, "lids": locked_ids})
+                s.execute(text("UPDATE nodes SET cluster_id=NULL WHERE project_id=:pid AND (cluster_id IS NULL OR cluster_id != ALL(:lids))"), {"pid": pid, "lids": locked_ids})
                 s.execute(text("DELETE FROM clusters WHERE project_id=:pid AND manual_locked=FALSE"), {"pid": pid})
             else:
-                s.execute(text("UPDATE nodes SET cluster_id=NULL, is_representative=FALSE WHERE project_id=:pid"), {"pid": pid})
+                s.execute(text("UPDATE nodes SET cluster_id=NULL WHERE project_id=:pid"), {"pid": pid})
                 s.execute(text("DELETE FROM clusters WHERE project_id=:pid"), {"pid": pid})
             s.execute(
                 text(

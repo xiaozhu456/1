@@ -447,6 +447,118 @@ rules:
         body: "<html><head><title>ReDoc</title></head><body><script src='redoc.standalone.js'></script></body></html>"
         expect_match: true
 
+  - id: console_dolphinscheduler
+    priority: 105
+    match:
+      status_in: [200, 302, 401]
+      body_any_contains: ["DolphinScheduler", "dolphinscheduler"]
+    result:
+      status_class: ok_biz
+      scan_decision: flag_console
+      asset_category: cicd
+      tech_tag: dolphinscheduler
+    test_cases:
+      - status: 200
+        headers: {}
+        body: "<title>Apache DolphinScheduler</title>"
+        expect_match: true
+
+  - id: console_jumpserver
+    priority: 106
+    match:
+      status_in: [200, 302, 401]
+      body_any_contains: ["<title>JumpServer</title>", "jumpserver-ui"]
+    result:
+      status_class: ok_biz
+      scan_decision: flag_console
+      asset_category: ops_console
+      tech_tag: jumpserver
+    test_cases:
+      - status: 200
+        headers: {}
+        body: "<title>JumpServer</title>"
+        expect_match: true
+
+  - id: console_rancher
+    priority: 105
+    match:
+      status_in: [200, 302, 401]
+      body_any_contains: ["<title>Rancher</title>", "rancher-dashboard"]
+    result:
+      status_class: ok_biz
+      scan_decision: flag_console
+      asset_category: ops_console
+      tech_tag: rancher
+    test_cases:
+      - status: 200
+        headers: {}
+        body: "<title>Rancher</title>"
+        expect_match: true
+
+  - id: console_emqx
+    priority: 105
+    match:
+      status_in: [200, 302, 401]
+      body_any_contains: ["<title>EMQX Dashboard</title>", "emqx-dashboard"]
+    result:
+      status_class: ok_biz
+      scan_decision: flag_console
+      asset_category: mq_console
+      tech_tag: emqx
+    test_cases:
+      - status: 200
+        headers: {}
+        body: "<title>EMQX Dashboard</title>"
+        expect_match: true
+
+  - id: console_metabase
+    priority: 104
+    match:
+      status_in: [200, 302, 401]
+      body_any_contains: ["<title>Metabase</title>", "metabase-bootstrap"]
+    result:
+      status_class: ok_biz
+      scan_decision: flag_console
+      asset_category: db_ui
+      tech_tag: metabase
+    test_cases:
+      - status: 200
+        headers: {}
+        body: "<title>Metabase</title>"
+        expect_match: true
+
+  - id: console_superset
+    priority: 104
+    match:
+      status_in: [200, 302, 401]
+      body_any_contains: ["<title>Superset</title>", "Apache Superset"]
+    result:
+      status_class: ok_biz
+      scan_decision: flag_console
+      asset_category: db_ui
+      tech_tag: superset
+    test_cases:
+      - status: 200
+        headers: {}
+        body: "<title>Superset</title>"
+        expect_match: true
+
+  - id: console_redash
+    priority: 104
+    match:
+      status_in: [200, 302, 401]
+      body_any_contains: ["<title>Redash</title>", "redash-logo"]
+    result:
+      status_class: ok_biz
+      scan_decision: flag_console
+      asset_category: db_ui
+      tech_tag: redash
+    test_cases:
+      - status: 200
+        headers: {}
+        body: "<title>Redash</title>"
+        expect_match: true
+
   - id: gw_apisix_404
     priority: 100
     match:

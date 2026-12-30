@@ -117,6 +117,7 @@ def query_urlscan_search(
     api_key: str = "",
     size: int = 100,
     timeout: float = 15.0,
+    proxy_url: str | None = None,
 ) -> list[dict[str, Any]]:
     base = normalize_domain(domain)
     if not base:
@@ -125,10 +126,12 @@ def query_urlscan_search(
     if api_key.strip():
         headers["API-Key"] = api_key.strip()
     eff_size = max(1, min(int(size), 100))
-    with _ipv4_client(timeout) as client:
+    px = (proxy_url or "").strip() or None
+    client_ctx = httpx.Client(proxy=px, timeout=timeout, follow_redirects=False) if px else _ipv4_client(timeout)
+    with client_ctx as client:
         resp = client.get(
             "https://urlscan.io/api/v1/search/",
-            params={"q": f"domain:{base}", "size": str(eff_size)},
+            params={"q": f"page.domain:{base}", "size": str(eff_size)},
             headers=headers,
         )
         resp.raise_for_status()
@@ -145,6 +148,11 @@ def query_urlscan_search(
         url = str(page.get("url") or "").strip()
         if not dom:
             continue
+        in_family = dom == base or dom.endswith(f".{base}")
+        base_label = base.split(".", 1)[0]
+        brand_match = len(base_label) >= 5 and base_label in dom
+        if not in_family and not brand_match:
+            continue
         key = (dom, ip)
         if key in seen:
             continue
@@ -152,7 +160,7 @@ def query_urlscan_search(
         out.append(
             {
                 "domain": dom,
-                "in_family": dom == base or dom.endswith(f".{base}"),
+                "in_family": in_family,
                 "ip": ip,
                 "url": url,
                 "title": str(page.get("title") or "")[:120],
