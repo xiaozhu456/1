@@ -20,9 +20,9 @@ from ...worker import (
     passive_expand_task,
     run_scan_task,
 )
-from ..auth import issue_token, require_admin, verify_credentials
+from ..auth import TOKEN_TTL_SEC, issue_token, require_admin, set_admin_password, verify_credentials
 from ..deps import get_store
-from ..schemas import ImportTextReq, LoginReq, ProjectCreateReq
+from ..schemas import ChangePasswordReq, ImportTextReq, LoginReq, ProjectCreateReq
 
 router = APIRouter()
 
@@ -40,7 +40,7 @@ def login(req: LoginReq, response: Response) -> dict[str, Any]:
     if not verify_credentials(req.username, req.password):
         raise HTTPException(status_code=401, detail="invalid credentials")
     tok = issue_token(req.username)
-    response.set_cookie("ag_token", tok, httponly=True, samesite="lax", max_age=86400 * 7)
+    response.set_cookie("ag_token", tok, httponly=True, samesite="lax", max_age=TOKEN_TTL_SEC)
     return {"token": tok, "username": req.username}
 
 
@@ -53,6 +53,31 @@ def logout(response: Response) -> dict[str, bool]:
 @router.get("/api/v1/auth/me")
 def me(user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     return {"username": user["sub"]}
+
+
+@router.post("/api/v1/auth/change-password")
+def change_password(
+    req: ChangePasswordReq,
+    response: Response,
+    user: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    username = str(user["sub"])
+    if not verify_credentials(username, req.current_password):
+        raise HTTPException(status_code=401, detail="当前密码不正确")
+    new_pwd = req.new_password
+    if len(new_pwd) < 8:
+        raise HTTPException(status_code=400, detail="新密码长度至少为 8 位")
+    if len(new_pwd) > 128:
+        raise HTTPException(status_code=400, detail="新密码长度不能超过 128 位")
+    if req.confirm_password is not None and req.confirm_password != new_pwd:
+        raise HTTPException(status_code=400, detail="两次输入的新密码不一致")
+    if new_pwd == req.current_password:
+        raise HTTPException(status_code=400, detail="新密码不能与当前密码相同")
+
+    ver = set_admin_password(username, new_pwd)
+    tok = issue_token(username)
+    response.set_cookie("ag_token", tok, httponly=True, samesite="lax", max_age=TOKEN_TTL_SEC)
+    return {"ok": True, "username": username, "token": tok, "token_version": ver}
 
 
 # ---- Projects ----

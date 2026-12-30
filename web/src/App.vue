@@ -24,6 +24,10 @@ const focusNodeId = ref('')
 const createDialog = ref(false)
 const newProj = ref({ name: '', description: '', allowed_hosts: '*', allow_private_ips: false, verify_tls: true })
 
+const pwdDialog = ref(false)
+const pwdSaving = ref(false)
+const pwdForm = ref({ current_password: '', new_password: '', confirm_password: '' })
+
 const navItems = [
   { key: 'overview', label: '总览与重点资产', icon: 'DataAnalysis' },
   { key: 'assets', label: '全部资产清单', icon: 'Grid' },
@@ -63,6 +67,43 @@ async function handleLogout() {
   } finally {
     setToken('')
     authed.value = false
+  }
+}
+
+function openPwdDialog() {
+  pwdForm.value = { current_password: '', new_password: '', confirm_password: '' }
+  pwdDialog.value = true
+}
+
+async function handleChangePassword() {
+  const { current_password, new_password, confirm_password } = pwdForm.value
+  if (!current_password || !new_password || !confirm_password) {
+    ElMessage.warning('请完整填写当前密码与新密码')
+    return
+  }
+  if (new_password.length < 8) {
+    ElMessage.warning('新密码长度至少为 8 位')
+    return
+  }
+  if (new_password !== confirm_password) {
+    ElMessage.warning('两次输入的新密码不一致')
+    return
+  }
+  if (new_password === current_password) {
+    ElMessage.warning('新密码不能与当前密码相同')
+    return
+  }
+  pwdSaving.value = true
+  try {
+    const res = await api.changePassword(current_password, new_password, confirm_password)
+    if (res?.token) setToken(res.token)
+    pwdDialog.value = false
+    pwdForm.value = { current_password: '', new_password: '', confirm_password: '' }
+    ElMessage.success('密码修改成功，其他设备的旧登录态已失效')
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '密码修改失败')
+  } finally {
+    pwdSaving.value = false
   }
 }
 
@@ -170,7 +211,10 @@ onMounted(async () => {
       </div>
       <div style="padding:14px 18px;border-top:1px solid #1e293b;font-size:12px">
         <div style="color:#94a3b8;margin-bottom:8px">当前账号：{{ username }}</div>
-        <el-button size="small" plain type="info" style="width:100%" @click="handleLogout">退出登录</el-button>
+        <div style="display:flex;gap:8px">
+          <el-button size="small" plain type="primary" style="flex:1" @click="openPwdDialog">修改密码</el-button>
+          <el-button size="small" plain type="info" style="flex:1" @click="handleLogout">退出登录</el-button>
+        </div>
       </div>
     </aside>
 
@@ -229,6 +273,27 @@ onMounted(async () => {
       <template #footer>
         <el-button @click="createDialog = false">取消</el-button>
         <el-button type="primary" @click="createProject">创建并去导入资产</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="pwdDialog" title="修改管理员密码" width="440px">
+      <el-form label-width="100px" @submit.prevent="handleChangePassword">
+        <el-form-item label="当前密码">
+          <el-input v-model="pwdForm.current_password" type="password" show-password autocomplete="current-password" />
+        </el-form-item>
+        <el-form-item label="新密码">
+          <el-input v-model="pwdForm.new_password" type="password" show-password autocomplete="new-password" placeholder="至少 8 位" />
+        </el-form-item>
+        <el-form-item label="确认新密码">
+          <el-input v-model="pwdForm.confirm_password" type="password" show-password autocomplete="new-password" />
+        </el-form-item>
+        <div style="font-size:12px;color:#64748b;padding-left:100px">
+          修改后立即持久化生效（重启容器不丢失），当前浏览器自动续签，其他设备的旧登录态立即失效。
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="pwdDialog = false">取消</el-button>
+        <el-button type="primary" :loading="pwdSaving" @click="handleChangePassword">确认修改</el-button>
       </template>
     </el-dialog>
   </div>

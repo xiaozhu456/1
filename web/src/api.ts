@@ -34,6 +34,8 @@ export const api = {
   login: (username: string, password: string) => http.post('/auth/login', { username, password }).then((r) => r.data),
   logout: () => http.post('/auth/logout').then((r) => r.data),
   me: () => http.get('/auth/me').then((r) => r.data),
+  changePassword: (current_password: string, new_password: string, confirm_password: string) =>
+    http.post('/auth/change-password', { current_password, new_password, confirm_password }).then((r) => r.data),
 
   listProjects: () => http.get('/projects').then((r) => r.data),
   createProject: (data: any) => http.post('/projects', data).then((r) => r.data),

@@ -49,6 +49,7 @@ from .routers.nodes import (
 )
 from .routers.projects import (
     _ingest_seeds_into_project,
+    change_password,
     create_project,
     delete_project,
     export_project,
@@ -93,6 +94,7 @@ from .routers.settings import (
 )
 from .schemas import (
     BlacklistReq,
+    ChangePasswordReq,
     CliToolRunReq,
     ClusterMergeReq,
     ClusterSplitReq,

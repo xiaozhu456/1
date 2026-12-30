@@ -14,6 +14,12 @@ class LoginReq(BaseModel):
     password: str
 
 
+class ChangePasswordReq(BaseModel):
+    current_password: str
+    new_password: str
+    confirm_password: str | None = None
+
+
 class ProjectCreateReq(BaseModel):
     name: str
     description: str = ""

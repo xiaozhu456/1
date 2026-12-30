@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api } from '../api'
+import { api, setToken } from '../api'
 import { PLUGIN_LABEL, SIG_TYPE_LABEL, SUPPRESSION_ACTION_LABEL, lbl } from '../labels'
 
 const props = defineProps<{ projectId: string }>()
@@ -19,6 +19,8 @@ const showRawJson = ref<Record<string, boolean>>({})
 
 const newSup = ref({ name: '', kind: 'service', status_class: '', key_regex: '', action: 'hide_in_default' })
 const newBl = ref({ sig_type: 'skeleton_hash', sig_value: '', label: '' })
+const pwdForm = ref({ current_password: '', new_password: '', confirm_password: '' })
+const pwdSaving = ref(false)
 
 const DEFAULT_CONSOLE_PORTS = [80, 443, 8080, 8443, 3000, 5000, 5601, 6060, 8001, 8070, 8081, 8161, 8500, 8719, 8761, 8848, 9000, 9001, 9090, 9100, 9180, 9200, 9848, 15672]
 const WEB_BASIC_PORTS = [80, 443, 8080, 8443]
@@ -232,6 +234,37 @@ async function delBl(id: string) {
   await api.deleteBlacklist(id)
   ElMessage.success('已移除')
   loadAll()
+}
+
+async function submitChangePassword() {
+  const { current_password, new_password, confirm_password } = pwdForm.value
+  if (!current_password || !new_password || !confirm_password) {
+    ElMessage.warning('请完整填写当前密码与新密码')
+    return
+  }
+  if (new_password.length < 8) {
+    ElMessage.warning('新密码长度至少为 8 位')
+    return
+  }
+  if (new_password !== confirm_password) {
+    ElMessage.warning('两次输入的新密码不一致')
+    return
+  }
+  if (new_password === current_password) {
+    ElMessage.warning('新密码不能与当前密码相同')
+    return
+  }
+  pwdSaving.value = true
+  try {
+    const res = await api.changePassword(current_password, new_password, confirm_password)
+    if (res?.token) setToken(res.token)
+    pwdForm.value = { current_password: '', new_password: '', confirm_password: '' }
+    ElMessage.success('密码修改成功，其他设备的旧登录态已失效')
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '密码修改失败')
+  } finally {
+    pwdSaving.value = false
+  }
 }
 
 const llmModels = ref<Array<{ id: string; owned_by: string; context_length: number | null }>>([])
@@ -668,6 +701,28 @@ function isKeyPlugin(key: string) {
             <template #default="{ row }"><el-button size="small" link type="danger" @click="delBl(row.id)">删除</el-button></template>
           </el-table-column>
         </el-table>
+      </el-tab-pane>
+
+      <el-tab-pane label="账号与密码" name="account">
+        <div style="max-width:440px;padding:8px 0">
+          <div style="font-size:12px;color:#64748b;margin-bottom:14px">
+            修改管理员密码后将使用 scrypt 哈希持久化保存（重启容器不丢失），当前浏览器自动续签，其他设备的旧 Token / Cookie 会立即失效。
+          </div>
+          <el-form label-width="100px" @submit.prevent="submitChangePassword">
+            <el-form-item label="当前密码">
+              <el-input v-model="pwdForm.current_password" type="password" show-password autocomplete="current-password" />
+            </el-form-item>
+            <el-form-item label="新密码">
+              <el-input v-model="pwdForm.new_password" type="password" show-password autocomplete="new-password" placeholder="至少 8 位" />
+            </el-form-item>
+            <el-form-item label="确认新密码">
+              <el-input v-model="pwdForm.confirm_password" type="password" show-password autocomplete="new-password" />
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" :loading="pwdSaving" @click="submitChangePassword">保存新密码</el-button>
+            </el-form-item>
+          </el-form>
+        </div>
       </el-tab-pane>
     </el-tabs>
   </div>
