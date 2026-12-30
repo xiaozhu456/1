@@ -143,3 +143,11 @@ class VerificationFeedbackReq(BaseModel):
     evidence_ref: str = ""
     source: str = "manual"
     note: str = ""
+
+
+class BatchFeedbackItem(VerificationFeedbackReq):
+    node_id: str
+
+
+class BatchVerificationFeedbackReq(BaseModel):
+    items: list[BatchFeedbackItem] = Field(min_length=1, max_length=100)

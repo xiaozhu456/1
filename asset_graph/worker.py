@@ -42,6 +42,7 @@ from .tasks import (
     run_scan_task,
     scheduler_tick_task,
     sourcemap_harvest_task,
+    spa_render_task,
 )
 
 __all__ = [
@@ -83,4 +84,5 @@ __all__ = [
     "run_scan_task",
     "scheduler_tick_task",
     "sourcemap_harvest_task",
+    "spa_render_task",
 ]

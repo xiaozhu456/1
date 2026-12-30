@@ -1614,6 +1614,8 @@ def compute_expansion_funnel(store: SQLiteAssetStore, project: str) -> dict[str,
     probed_js = [j for j in in_scope_js if (j.get("props") or {}).get("http_status") is not None]
     sm_hits = [j for j in jss if (j.get("props") or {}).get("sourcemap_status") == 200 or (j.get("props") or {}).get("sourcemap_first_party_sources")]
     openapi_eps = [e for e in eps if "extract_openapi" in (e.get("source_set") or [])]
+    spa_xhr_eps = [e for e in eps if "playwright_xhr" in (e.get("source_set") or [])]
+    spa_rendered_count = sum(1 for s in svcs if _node_in_scope(s) and (s.get("props") or {}).get("spa_rendered_at"))
 
     alive_reps = [
         s for s in svcs
@@ -1707,6 +1709,8 @@ def compute_expansion_funnel(store: SQLiteAssetStore, project: str) -> dict[str,
         "js_coverage_pct": js_cov_pct,
         "sourcemap_hits": len(sm_hits),
         "openapi_endpoints": len(openapi_eps),
+        "spa_rendered_count": spa_rendered_count,
+        "spa_xhr_endpoints": len(spa_xhr_eps),
         "total_endpoints": len(eps),
         "consoles_harvested": consoles_harvested,
         "verified_origins": verified_origins,

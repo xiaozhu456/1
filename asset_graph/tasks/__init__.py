@@ -46,6 +46,7 @@ from .pivot import (
     pivot_mapping_task,
 )
 from .scan import recorrelate_task, run_scan_task
+from .spa import spa_render_task
 
 __all__ = [
     "CRON_CATCHUP_MAX_AGE_HOURS",
@@ -86,4 +87,5 @@ __all__ = [
     "run_scan_task",
     "scheduler_tick_task",
     "sourcemap_harvest_task",
+    "spa_render_task",
 ]

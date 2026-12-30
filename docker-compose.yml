@@ -141,6 +141,32 @@ services:
     mem_limit: 192m
     cpus: "0.1"
 
+  worker-spa:
+    profiles: ["spa"]
+    build:
+      context: .
+      dockerfile: Dockerfile.spa
+      network: host
+    image: asset-graph-spa:${APP_VERSION:-0.2.0}
+    restart: unless-stopped
+    env_file: .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    dns:
+      - 192.168.8.134
+      - 192.168.8.2
+    command: ["celery", "-A", "asset_graph.worker:celery_app", "worker", "-Q", "spa_render", "-c", "1", "--max-tasks-per-child=10", "--loglevel=info"]
+    volumes:
+      - /var/lib/asset-graph/raw:/data/raw
+      - /var/lib/asset-graph/exports:/data/exports
+      - /var/lib/asset-graph/rules:/data/rules:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      api: { condition: service_healthy }
+    mem_limit: 1536m
+    cpus: "1.0"
+
   caddy:
     image: ${DOCKER_REGISTRY:-docker.m.daocloud.io/library}/caddy:2.8-alpine
     restart: unless-stopped

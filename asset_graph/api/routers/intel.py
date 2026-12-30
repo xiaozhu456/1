@@ -23,6 +23,7 @@ from ...worker import (
     free_intel_task,
     multi_mapping_task,
     origin_verify_task,
+    spa_render_task,
 )
 from ..auth import require_admin
 from ..deps import get_store
@@ -389,3 +390,54 @@ def trigger_console_harvest(pid: str, _user: dict[str, Any] = Depends(require_ad
     store.update_scan_run(run_id, status=ScanStatus.PENDING, stats={"source": "console_harvest"})
     task = console_harvest_task.delay(run_id, pid)
     return {"run_id": run_id, "task_id": task.id}
+
+
+# ---- Optional Playwright SPA Dynamic Renderer ----
+@router.get("/api/v1/projects/{pid}/spa-status")
+def get_spa_status(pid: str, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    from ...plugins.spa_renderer import get_spa_runtime_status
+    from ...tasks.spa import select_spa_candidates
+
+    store = get_store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    rt = get_spa_runtime_status()
+    _, shell_cnt, zero_ep_cnt = select_spa_candidates(store, pid, max_services=30)
+    rendered_cnt = sum(
+        1 for n in store.list_nodes(pid, NodeKind.SERVICE)
+        if n.get("in_scope") and (n.get("props") or {}).get("spa_rendered_at")
+    )
+    return {
+        **rt,
+        "spa_shell_count": shell_cnt,
+        "alive_zero_ep_count": zero_ep_cnt,
+        "spa_rendered_count": rendered_cnt,
+    }
+
+
+@router.post("/api/v1/projects/{pid}/spa-render")
+def trigger_spa_render(
+    pid: str,
+    max_services: int = Query(10, ge=1, le=30),
+    capture_screenshot: bool = Query(False),
+    _user: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    from ...plugins.spa_renderer import get_spa_runtime_status
+
+    store = get_store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    rt = get_spa_runtime_status()
+    if not rt.get("available"):
+        raise HTTPException(
+            status_code=503,
+            detail="worker-spa 未上线或 Playwright 未安装（请运行 docker compose --profile spa up -d --build worker-spa）",
+        )
+    run_id = store.create_scan_run(pid, mode="incremental", trigger_type="manual")
+    store.update_scan_run(
+        run_id,
+        status=ScanStatus.PENDING,
+        stats={"source": "spa_render", "max_services": max_services, "capture_screenshot": capture_screenshot},
+    )
+    task = spa_render_task.delay(run_id, pid, max_services=max_services, capture_screenshot=capture_screenshot)
+    return {"run_id": run_id, "task_id": task.id, "max_services": max_services, "capture_screenshot": capture_screenshot}

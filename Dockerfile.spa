@@ -1,0 +1,9 @@
+# Optional Playwright headless Chromium worker image (profiles: ["spa"])
+# Keeps core api/worker-io/worker-cpu/beat images lean (~15s rebuild).
+FROM asset-graph-backend:0.2.0
+
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    PIP_NO_CACHE_DIR=1
+
+RUN pip install -i https://pypi.tuna.tsinghua.edu.cn/simple playwright==1.49.1 && \
+    playwright install --with-deps chromium

@@ -13,7 +13,7 @@ $Stamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $TmpTar = Join-Path $env:TEMP "ag_deploy_$Stamp.tar.gz"
 
 Write-Host "[1/5] Packaging tracked asset_graph/web/tests from commit $Commit..."
-$Tracked = git -C $RepoRoot ls-files asset_graph web tests docker-compose.yml Dockerfile requirements.txt alembic.ini .env.example
+$Tracked = git -C $RepoRoot ls-files asset_graph web tests scripts/handoff_bridge.py docker-compose.yml Dockerfile Dockerfile.spa requirements.txt alembic.ini .env.example
 if (-not $Tracked) { throw "No tracked files found." }
 
 $ListFile = Join-Path $env:TEMP "ag_deploy_list_$Stamp.txt"
@@ -47,7 +47,7 @@ if [ "$DoTests" = "1" ]; then
   echo "[5/5] Running container unittest gate..."
   docker exec asset-graph-api-1 rm -rf /tmp/ag_tests
   docker cp /opt/asset-graph/tests asset-graph-api-1:/tmp/ag_tests
-  docker exec -e PYTHONPATH=/app:/tmp/ag_tests asset-graph-api-1 python -m unittest test_enum_db_parity test_v3_capabilities test_v3_2_attack_paths_and_whitebox test_noise_reduction_fixes test_p0_cors_and_backoff test_arch_hardening test_cluster_concurrency test_p4_refactor_and_cron test_client_and_quality test_v2_3_deep_discovery test_v2_2_tools_and_ai test_cli_scanners test_free_intel test_mapping_multi test_runner_concurrency test_combat_fixes test_auth_password_change test_expansion_and_handoff test_final_mile test_max_capability
+  docker exec -e PYTHONPATH=/app:/tmp/ag_tests asset-graph-api-1 python -m unittest test_enum_db_parity test_v3_capabilities test_v3_2_attack_paths_and_whitebox test_noise_reduction_fixes test_p0_cors_and_backoff test_arch_hardening test_cluster_concurrency test_p4_refactor_and_cron test_client_and_quality test_v2_3_deep_discovery test_v2_2_tools_and_ai test_cli_scanners test_free_intel test_mapping_multi test_runner_concurrency test_combat_fixes test_auth_password_change test_expansion_and_handoff test_final_mile test_max_capability test_flywheel_and_spa
   docker exec asset-graph-api-1 rm -rf /tmp/ag_tests
 fi
 echo "HEALTH CHECK:"

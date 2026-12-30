@@ -50,6 +50,11 @@ export const api = {
   patchNode: (nid: string, patch: any) => http.patch(`/nodes/${nid}`, patch).then((r) => r.data),
   submitVerificationFeedback: (nid: string, payload: { verdict: 'confirmed_vuln' | 'false_positive' | 'needs_recheck'; vuln_class?: string; evidence_ref?: string; source?: string; note?: string }) =>
     http.post(`/nodes/${nid}/verification-feedback`, payload).then((r) => r.data),
+  submitBatchFeedback: (pid: string, items: Array<{ node_id: string; verdict: 'confirmed_vuln' | 'false_positive' | 'needs_recheck'; vuln_class?: string; evidence_ref?: string; source?: string; note?: string }>) =>
+    http.post(`/projects/${pid}/verification-feedback/batch`, { items }).then((r) => r.data),
+  getSpaStatus: (pid: string) => http.get(`/projects/${pid}/spa-status`).then((r) => r.data),
+  triggerSpaRender: (pid: string, params?: { max_services?: number; capture_screenshot?: boolean }) =>
+    http.post(`/projects/${pid}/spa-render`, null, { params }).then((r) => r.data),
   promoteEdgeNodes: (pid: string, node_ids: string[], run_scan = true) => http.post(`/projects/${pid}/edge/promote`, { node_ids, run_scan }).then((r) => r.data),
   triggerOriginVerify: (pid: string, domain?: string) => http.post(`/projects/${pid}/origin/verify`, null, { params: domain ? { domain } : undefined }).then((r) => r.data),
   listPivotCandidates: (pid: string, limit = 12) => http.get(`/projects/${pid}/pivot/candidates`, { params: { limit } }).then((r) => r.data),

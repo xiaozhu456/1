@@ -44,6 +44,7 @@ celery_app.conf.update(
         "asset_graph.worker.console_harvest_task": {"queue": "io_probe"},
         "asset_graph.worker.js_enrich_task": {"queue": "io_probe"},
         "asset_graph.worker.sourcemap_harvest_task": {"queue": "io_probe"},
+        "asset_graph.worker.spa_render_task": {"queue": "spa_render"},
         "asset_graph.worker.free_intel_task": {"queue": "passive_api"},
         "asset_graph.worker.passive_expand_task": {"queue": "passive_api"},
         "asset_graph.worker.pivot_mapping_task": {"queue": "passive_api"},

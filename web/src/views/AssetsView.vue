@@ -579,6 +579,7 @@ watch(drawerOpen, (open) => {
               <el-button type="primary" @click="saveTriage">保存研判记录</el-button>
               <el-button v-if="detail.kind === 'service'" type="danger" plain @click="submitFeedback('confirmed_vuln')">验证确认漏洞 (+20)</el-button>
               <el-button v-if="detail.kind === 'service'" type="info" plain @click="submitFeedback('false_positive')">标记误报 (-25)</el-button>
+              <el-button v-if="detail.kind === 'service'" type="warning" plain @click="submitFeedback('needs_recheck')">需复核</el-button>
             </el-form-item>
           </el-form>
 

@@ -9,10 +9,18 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...models import NodeKind, ScopeStatus, TriageStatus, normalize_domain, normalize_ip, utc_now_iso
-from ...worker import multi_mapping_task, pivot_mapping_task, run_scan_task
+from ...worker import multi_mapping_task, pivot_mapping_task, recorrelate_task, run_scan_task
 from ..auth import require_admin
 from ..deps import get_store
-from ..schemas import ClusterMergeReq, ClusterSplitReq, EdgePromoteReq, NodePatchReq, PivotReq, VerificationFeedbackReq
+from ..schemas import (
+    BatchVerificationFeedbackReq,
+    ClusterMergeReq,
+    ClusterSplitReq,
+    EdgePromoteReq,
+    NodePatchReq,
+    PivotReq,
+    VerificationFeedbackReq,
+)
 
 router = APIRouter()
 
@@ -148,18 +156,8 @@ def get_node_detail(nid: str, _user: dict[str, Any] = Depends(require_admin)) ->
     return n
 
 
-@router.post("/api/v1/nodes/{nid}/verification-feedback")
-def submit_verification_feedback(
-    nid: str,
-    req: VerificationFeedbackReq,
-    _user: dict[str, Any] = Depends(require_admin),
-) -> dict[str, Any]:
-    """Bidirectional verification feedback loop (from loop_pentest or analyst) adjusting triage & priority weight."""
-    store = get_store()
-    n = store.get_node(nid)
-    if not n:
-        raise HTTPException(status_code=404, detail="node not found")
-
+def _apply_verification_feedback(store: Any, n: dict[str, Any], req: VerificationFeedbackReq) -> dict[str, Any]:
+    nid = str(n["id"])
     props = dict(n.get("props") or {})
     history = [x for x in (props.get("verification_feedback") or []) if isinstance(x, dict)]
     prev_verdict = str(history[-1].get("verdict") or "") if history else ""
@@ -201,8 +199,59 @@ def submit_verification_feedback(
     elif req.verdict == "false_positive":
         reasons.append("verification_false_positive")
     store.update_node_priority(nid, new_score, reasons)
-    updated = store.get_node(nid)
-    return updated or n
+    return store.get_node(nid) or n
+
+
+@router.post("/api/v1/nodes/{nid}/verification-feedback")
+def submit_verification_feedback(
+    nid: str,
+    req: VerificationFeedbackReq,
+    _user: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    """Bidirectional verification feedback loop (from loop_pentest or analyst) adjusting triage & priority weight."""
+    store = get_store()
+    n = store.get_node(nid)
+    if not n:
+        raise HTTPException(status_code=404, detail="node not found")
+    return _apply_verification_feedback(store, n, req)
+
+
+@router.post("/api/v1/projects/{pid}/verification-feedback/batch")
+def submit_verification_feedback_batch(
+    pid: str,
+    req: BatchVerificationFeedbackReq,
+    _user: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    """Batch回写 verification verdicts (<=100 items) and trigger one recorrelate pass."""
+    store = get_store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    updated = 0
+    skipped: list[dict[str, str]] = []
+    updated_ids: list[str] = []
+    for item in req.items:
+        nid = item.node_id.strip()
+        n = store.get_node(nid) if nid else None
+        if not n:
+            skipped.append({"node_id": nid, "reason": "not_found"})
+            continue
+        if str(n.get("project_id")) != str(pid):
+            skipped.append({"node_id": nid, "reason": "wrong_project"})
+            continue
+        _apply_verification_feedback(store, n, item)
+        updated += 1
+        updated_ids.append(nid)
+    recorrelate_queued = False
+    if updated > 0:
+        recorrelate_task.delay(pid)
+        recorrelate_queued = True
+    return {
+        "project_id": pid,
+        "updated": updated,
+        "skipped": skipped,
+        "updated_ids": updated_ids,
+        "recorrelate_queued": recorrelate_queued,
+    }
 
 
 @router.patch("/api/v1/nodes/{nid}")

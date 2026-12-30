@@ -36,10 +36,12 @@ const attackPathsByPattern = ref<Record<string, number>>({})
 const attackPathFilter = ref<string>('all')
 const funnel = ref<any>(null)
 const handoffLoading = ref(false)
+const spaStatus = ref<any>(null)
+const spaLoading = ref(false)
 
 async function refresh() {
   if (!props.projectId) return
-  const [ov, top, ovl, ch, st, ap, fn] = await Promise.all([
+  const [ov, top, ovl, ch, st, ap, fn, sp] = await Promise.all([
     api.overview(props.projectId),
     api.listNodes(props.projectId, { kind: 'service', only_rep: false, hide_suppressed: true, limit: 10 }),
     api.overlaps(),
@@ -47,16 +49,48 @@ async function refresh() {
     api.getScanStatus(props.projectId).catch(() => null),
     api.listAttackPaths(props.projectId, { limit: 30 }).catch(() => ({ items: [], by_pattern: {} })),
     api.getExpansionFunnel(props.projectId).catch(() => null),
+    api.getSpaStatus(props.projectId).catch(() => null),
   ])
   overview.value = ov
   scanStatus.value = st
   funnel.value = fn
+  spaStatus.value = sp
   attackPaths.value = ap?.items || []
   attackPathsByPattern.value = ap?.by_pattern || {}
   topAssets.value = (top?.items || []).slice().sort((a: any, b: any) => Number(b.priority_score || 0) - Number(a.priority_score || 0))
   overlaps.value = ovl
   changes.value = ch
   fanout.value = ov?.latest_run?.seed_fanout || {}
+}
+
+async function quickPathFeedback(row: any, verdict: 'false_positive' | 'needs_recheck') {
+  const nid = row?.entry?.id
+  if (!nid) return
+  try {
+    await api.submitVerificationFeedback(nid, {
+      verdict,
+      source: 'overview_path_card',
+      note: `攻击路径卡片快捷标注 (${row.pattern || ''})`,
+    })
+    ElMessage.success(verdict === 'false_positive' ? '已标记入口为误报 (-25)' : '已标记入口需复核')
+    refresh()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '标注失败')
+  }
+}
+
+async function triggerSpaRender() {
+  if (!props.projectId) return
+  spaLoading.value = true
+  try {
+    const res = await api.triggerSpaRender(props.projectId, { max_services: 10, capture_screenshot: false })
+    ElMessage.success(`已入队动态渲染任务（批次 ${String(res.run_id || '').slice(0, 8)}）`)
+    refresh()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '启动 SPA 渲染失败')
+  } finally {
+    spaLoading.value = false
+  }
 }
 
 async function copyHandoffBundle() {
@@ -201,6 +235,16 @@ async function muteRule(row: any) {
           <el-tag size="small" type="primary">内网 DNS 泄漏 {{ funnel.dns_leak_clues }}</el-tag>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <el-button
+            v-if="spaStatus?.available"
+            size="small"
+            type="success"
+            plain
+            :loading="spaLoading"
+            @click="triggerSpaRender"
+          >
+            一键渲染 SPA ({{ (spaStatus.spa_shell_count || 0) + (spaStatus.alive_zero_ep_count || 0) }})
+          </el-button>
           <el-button size="small" type="primary" :loading="handoffLoading" @click="copyHandoffBundle">复制 AI 喂料包 ({{ funnel.ai_ready_targets }})</el-button>
           <el-button size="small" plain :loading="handoffLoading" @click="downloadHandoffBundle">下载 JSON</el-button>
         </div>
@@ -217,7 +261,8 @@ async function muteRule(row: any) {
         <span>信息效率：<b>{{ funnel.paths_per_100_reqs ?? 0 }}</b> 路径/100请求</span>
         <span>综合降噪率：<b>{{ funnel.noise_reduction_pct ?? 0 }}%</b></span>
         <span>AI 省废比：<b>{{ funnel.ai_waste_avoided_pct ?? 0 }}%</b></span>
-        <span>验证回流：<b>{{ funnel.feedback_stats?.confirmed_vuln || 0 }}</b> 确认 / <b>{{ funnel.feedback_stats?.false_positive || 0 }}</b> 误报（覆盖 {{ funnel.feedback_stats?.feedback_rate_pct ?? 0 }}%）</span>
+        <span>SPA 动态渲染：<b>{{ funnel.spa_rendered_count ?? 0 }}</b> 站 / <b>{{ funnel.spa_xhr_endpoints ?? 0 }}</b> 动态接口</span>
+        <span>验证回流：<b>{{ funnel.feedback_stats?.confirmed_vuln || 0 }}</b> 确认 / <b>{{ funnel.feedback_stats?.false_positive || 0 }}</b> 误报 / <b>{{ funnel.feedback_stats?.inconclusive || 0 }}</b> 复核（覆盖 {{ funnel.feedback_stats?.feedback_rate_pct ?? 0 }}%）</span>
       </div>
     </div>
 
@@ -291,9 +336,11 @@ async function muteRule(row: any) {
             <span v-for="sig in (row.signals || []).slice(0, 4)" :key="sig" class="reason-tag">{{ sig }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="75" fixed="right">
+        <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
             <el-button size="small" link type="primary" @click="emit('open-graph', row.entry.id)">看图</el-button>
+            <el-button size="small" link type="warning" @click="quickPathFeedback(row, 'needs_recheck')">复核</el-button>
+            <el-button size="small" link type="info" @click="quickPathFeedback(row, 'false_positive')">误报</el-button>
           </template>
         </el-table-column>
       </el-table>
