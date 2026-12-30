@@ -57,6 +57,7 @@ const detail = ref<any>(null)
 const editTriage = ref('untriaged')
 const editTags = ref('')
 const editNote = ref('')
+const selectedRows = ref<any[]>([])
 const pivotPlugin = ref('mapping_fofa')
 const miniCyEl = ref<HTMLElement | null>(null)
 let miniCy: cytoscape.Core | null = null
@@ -244,6 +245,24 @@ async function reprobeUnknownNodes() {
     else ElMessage.success(`已入队重探 ${res.queued} 个 unknown 服务（批次 ${res.run_id?.slice(0, 8)}）`)
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.detail || '重探 unknown 失败')
+  }
+}
+
+function onSelectionChange(sel: any[]) {
+  selectedRows.value = (sel || []).filter((r: any) => r.kind === 'service').slice(0, 6)
+}
+
+async function triggerAiChainSelected() {
+  const ids = selectedRows.value.map((r: any) => r.id).slice(0, 6)
+  if (ids.length < 2) {
+    ElMessage.info('请先勾选 2–6 个服务节点')
+    return
+  }
+  try {
+    const res = await api.runAiChainAnalysis(props.projectId, { mode: 'manual', node_ids: ids })
+    ElMessage.success(`已发起 ${ids.length} 个所选节点的 AI 串联推演（批次 ${String(res.run_id || '').slice(0, 8)}），请前往总览页查看结果`)
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '发起 AI 串联推演失败')
   }
 }
 
@@ -451,11 +470,13 @@ watch(drawerOpen, (open) => {
         <el-checkbox v-model="hideSuppressed">隐藏已降噪项</el-checkbox>
         <el-checkbox v-model="includeInferred">包含推导资产</el-checkbox>
         <el-button type="primary" size="small" @click="fetchNodes">查询（共 {{ total }} 条）</el-button>
+        <el-button v-if="kind === 'service' && selectedRows.length >= 2" type="warning" size="small" plain @click="triggerAiChainSelected">AI 串联所选 ({{ selectedRows.length }})</el-button>
         <el-button v-if="activeCapsule === 'edge_side' && rows.length" type="warning" size="small" @click="promoteCurrentPage">本页全部纳入探测</el-button>
         <el-button v-if="kind === 'service'" size="small" plain @click="reprobeUnknownNodes">重探 unknown</el-button>
       </div>
 
-      <el-table :data="rows" v-loading="loading" size="small" stripe @row-click="openDrawer" style="cursor:pointer">
+      <el-table :data="rows" v-loading="loading" size="small" stripe @selection-change="onSelectionChange" @row-click="openDrawer" style="cursor:pointer">
+        <el-table-column v-if="kind === 'service'" type="selection" width="38" />
         <el-table-column width="40">
           <template #default="{ row }">
             <span @click.stop="toggleStar(row)" style="cursor:pointer;font-size:15px;color:#f59e0b">{{ row.starred ? '★' : '☆' }}</span>

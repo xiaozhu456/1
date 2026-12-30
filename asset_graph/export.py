@@ -118,6 +118,65 @@ def _summarize_frontend_whitebox(props: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def build_neighbor_profile(
+    node: dict[str, Any],
+    *,
+    endpoints: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compact (~350-500B) high-signal profile of a related service for multi-node & neighbor AI reasoning."""
+    from urllib.parse import urlsplit as _us
+
+    props = node.get("props") or {}
+    fi = props.get("frontend_intel") if isinstance(props.get("frontend_intel"), dict) else {}
+    auth_prof = fi.get("auth_profile") if isinstance(fi.get("auth_profile"), dict) else {}
+    env_map = fi.get("env_config_map") if isinstance(fi.get("env_config_map"), dict) else {}
+    env_hosts: list[str] = []
+    for v in env_map.values():
+        sv = str(v or "")
+        if "://" in sv:
+            h = (_us(sv).hostname or "").lower()
+            if h and h not in env_hosts:
+                env_hosts.append(h)
+        if len(env_hosts) >= 8:
+            break
+    top_eps: list[dict[str, Any]] = []
+    for ep in (endpoints or [])[:6]:
+        ep_props = ep.get("props") or {}
+        top_eps.append({
+            "method": ep_props.get("method", "ANY"),
+            "path": str(ep_props.get("path_template") or "")[:100],
+            "params": [str(p)[:32] for p in (ep_props.get("param_names") or [])][:6],
+        })
+    sk = props.get("storage_key_names") if isinstance(props.get("storage_key_names"), dict) else {}
+    return {
+        "id": str(node.get("id") or ""),
+        "url": str(node.get("canonical_key") or ""),
+        "priority_score": int(node.get("priority_score") or 0),
+        "liveness_tier": node.get("liveness_tier"),
+        "status_class": node.get("status_class"),
+        "asset_category": node.get("asset_category"),
+        "side_tag": node.get("side_tag"),
+        "auth_scheme": node.get("auth_scheme"),
+        "block_layer": props.get("block_layer", "none"),
+        "cors_risk_hint": props.get("cors_risk_hint", ""),
+        "is_shadow_candidate": bool(node.get("is_shadow_candidate", False)),
+        "title": str(props.get("spa_rendered_title") or props.get("title") or "")[:120],
+        "whitelist_paths": [str(x)[:80] for x in (auth_prof.get("whitelist_paths") or [])][:6],
+        "callback_params": [str(x)[:40] for x in (fi.get("callback_params") or [])][:6],
+        "token_storage": [str(x)[:40] for x in (auth_prof.get("token_storage") or [])][:4],
+        "token_header": [str(x)[:40] for x in (auth_prof.get("token_header") or [])][:4],
+        "storage_key_names": {
+            "localStorage": [str(k)[:40] for k in (sk.get("localStorage") or [])][:10],
+            "sessionStorage": [str(k)[:40] for k in (sk.get("sessionStorage") or [])][:10],
+        } if (sk.get("localStorage") or sk.get("sessionStorage")) else {},
+        "verified_origins_count": len(props.get("verified_origins") or []),
+        "version_auth_gap": bool(props.get("version_auth_gap", False)),
+        "b_side_feature_tags": list(props.get("b_side_feature_tags") or [])[:6],
+        "env_config_hosts": env_hosts,
+        "top_endpoints": top_eps,
+    }
+
+
 def build_service_context_pack(
     node: dict[str, Any],
     *,
@@ -125,12 +184,13 @@ def build_service_context_pack(
     c_b_peers: list[str] | None = None,
     env_peers: list[str] | None = None,
     owner_peers: list[str] | None = None,
+    neighbor_profiles: list[dict[str, Any]] | None = None,
     recent_js_diff: dict[str, Any] | None = None,
     attack_paths: list[dict[str, Any]] | None = None,
     auth_fields: list[str] | None = None,
     b_keywords: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Build a structured Schema v3.0 context pack for AI triage and `loop_pentest`."""
+    """Build a structured Schema v3.1 context pack with high-signal relational fields ordered first to survive truncation."""
     from .correlate import build_c_to_b_checklist
     props = node.get("props") or {}
     ep_samples: list[dict[str, Any]] = []
@@ -144,7 +204,8 @@ def build_service_context_pack(
             "is_inferred": bool(ep.get("is_inferred", False)),
         })
     return {
-        "schema_version": "3.0",
+        "schema_version": "3.1",
+        # Core posture + relational/attack-path fields FIRST so prompt slicing never drops them
         "liveness_tier": node.get("liveness_tier"),
         "baseline_mode": node.get("baseline_mode"),
         "block_layer": props.get("block_layer", "none"),
@@ -158,33 +219,19 @@ def build_service_context_pack(
         "legacy_score": int(node.get("legacy_score") or 0),
         "priority_score": int(node.get("priority_score") or 0),
         "priority_reasons": list(node.get("priority_reasons") or []),
-        "title": props.get("title", ""),
+        "title": props.get("spa_rendered_title") or props.get("title", ""),
         "tech": list(props.get("tech") or []),
-        "allow_methods": list(props.get("allow_methods") or []),
         "cors_risk_hint": props.get("cors_risk_hint", ""),
-        "proxy_profile": dict(props.get("proxy_profile") or {}),
-        "customization_evidence": list(props.get("customization_evidence") or [])[:15],
-        "frontend_intel": dict(props.get("frontend_intel") or {}),
-        "frontend_whitebox_summary": _summarize_frontend_whitebox(props),
-        "frontend_routes": list(props.get("frontend_routes") or [])[:30],
-        "sourcemap_first_party_sources": list(props.get("sourcemap_first_party_sources") or [])[:30],
-        "sourcemap_comment_hints": list(props.get("sourcemap_comment_hints") or [])[:15],
-        "sourcemap_blind_hit": bool(props.get("sourcemap_blind_hit", False)),
-        "js_secret_hints": list(props.get("js_secret_hints") or [])[:15],
-        "b_side_feature_tags": list(props.get("b_side_feature_tags") or []),
-        "console_harvest_sources": list(props.get("console_harvest_sources") or []),
-        "meta_clues": list(props.get("meta_clues") or [])[:20],
-        "verified_origins": list(props.get("verified_origins") or [])[:10],
-        "internetdb_vulns": list(props.get("internetdb_vulns") or props.get("vulns") or [])[:25],
+        "version_auth_gap": bool(props.get("version_auth_gap", False)),
         "version_coexistence": list(props.get("version_coexistence") or []),
         "version_status_map": dict(props.get("version_status_map") or {}),
-        "version_auth_gap": bool(props.get("version_auth_gap", False)),
-        "endpoints_sample": ep_samples,
+        "verified_origins": list(props.get("verified_origins") or [])[:10],
+        "console_harvest_sources": list(props.get("console_harvest_sources") or []),
+        "attack_paths": list(attack_paths or [])[:10],
+        "neighbor_profiles": list(neighbor_profiles or [])[:6],
         "c_b_linked_peers": sorted(set(c_b_peers or []))[:10],
         "env_pair_peers": sorted(set(env_peers or []))[:10],
         "owner_match_peers": sorted(set(owner_peers or []))[:10],
-        "recent_js_diff": dict(recent_js_diff or {}),
-        "attack_paths": list(attack_paths or [])[:10],
         "c_to_b_checklist": build_c_to_b_checklist(
             node,
             endpoints=endpoints,
@@ -192,6 +239,21 @@ def build_service_context_pack(
             auth_fields=auth_fields,
             b_keywords=b_keywords,
         ),
+        "frontend_whitebox_summary": _summarize_frontend_whitebox(props),
+        "b_side_feature_tags": list(props.get("b_side_feature_tags") or []),
+        "js_secret_hints": list(props.get("js_secret_hints") or [])[:15],
+        "internetdb_vulns": list(props.get("internetdb_vulns") or props.get("vulns") or [])[:25],
+        "allow_methods": list(props.get("allow_methods") or []),
+        "proxy_profile": dict(props.get("proxy_profile") or {}),
+        "customization_evidence": list(props.get("customization_evidence") or [])[:15],
+        "sourcemap_first_party_sources": list(props.get("sourcemap_first_party_sources") or [])[:30],
+        "sourcemap_comment_hints": list(props.get("sourcemap_comment_hints") or [])[:15],
+        "sourcemap_blind_hit": bool(props.get("sourcemap_blind_hit", False)),
+        "meta_clues": list(props.get("meta_clues") or [])[:20],
+        "frontend_routes": list(props.get("frontend_routes") or [])[:30],
+        "endpoints_sample": ep_samples,
+        "frontend_intel": dict(props.get("frontend_intel") or {}),
+        "recent_js_diff": dict(recent_js_diff or {}),
         "ai_analysis": dict(props.get("ai_analysis") or {}),
     }
 

@@ -118,6 +118,10 @@ export const api = {
   testLlmConnection: (payload: { api_base?: string; api_key?: string; model?: string }) => http.post('/ai-triage/test', payload).then((r) => r.data),
   getAiTriageResults: (pid: string, limit = 30) => http.get(`/projects/${pid}/ai-triage/results`, { params: { limit } }).then((r) => r.data),
   runAiTriage: (pid: string, top_n = 10, node_id?: string) => http.post(`/projects/${pid}/ai-triage`, null, { params: node_id ? { top_n, node_id } : { top_n } }).then((r) => r.data),
+  runAiChainAnalysis: (pid: string, payload: { mode?: 'auto' | 'manual'; node_ids?: string[]; max_groups?: number }) =>
+    http.post(`/projects/${pid}/ai-chain-analysis`, payload).then((r) => r.data),
+  getAiChainResults: (pid: string, limit = 20) =>
+    http.get(`/projects/${pid}/ai-chain-results`, { params: { limit } }).then((r) => r.data),
 
   exportUrl: (pid: string, fmt: string) => `/api/v1/projects/${pid}/export?format=${fmt}`,
 }

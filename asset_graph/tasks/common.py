@@ -51,6 +51,7 @@ celery_app.conf.update(
         "asset_graph.worker.multi_mapping_task": {"queue": "passive_api"},
         "asset_graph.worker.recorrelate_task": {"queue": "cpu_parse"},
         "asset_graph.worker.ai_triage_task": {"queue": "cpu_parse"},
+        "asset_graph.worker.ai_chain_task": {"queue": "cpu_parse"},
         "asset_graph.worker.dispatch_notifications_task": {"queue": "notify"},
         "asset_graph.worker.dispatch_daily_digest_task": {"queue": "notify"},
         "asset_graph.worker.scheduler_tick_task": {"queue": "notify"},

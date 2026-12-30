@@ -213,6 +213,31 @@ async function runPivot(query: string) {
   }
 }
 
+async function runAiChainNeighborhood() {
+  if (!pickedNode.value || !cy) return
+  const ids: string[] = []
+  if (pickedNode.value.kind === 'service') ids.push(pickedNode.value.id)
+  const el = cy.getElementById(pickedNode.value.id)
+  if (el && el.length) {
+    el.neighborhood('node').forEach((nb: any) => {
+      const raw = nb.data('raw')
+      if (raw?.kind === 'service' && !ids.includes(raw.id) && ids.length < 6) {
+        ids.push(raw.id)
+      }
+    })
+  }
+  if (ids.length < 2) {
+    ElMessage.info('当前节点直连的服务节点不足 2 个，可切换到 2 跳或用总览页「AI 串联深挖」')
+    return
+  }
+  try {
+    const res = await api.runAiChainAnalysis(props.projectId, { mode: 'manual', node_ids: ids })
+    ElMessage.success(`已发起 ${ids.length} 节点 AI 串联推演（批次 ${String(res.run_id || '').slice(0, 8)}），请前往总览页查看结果`)
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '发起 AI 串联推演失败')
+  }
+}
+
 watch(() => props.initialCenter, (val) => {
   if (val) {
     centerId.value = val
@@ -301,7 +326,8 @@ onBeforeUnmount(() => {
               {{ pickedNode.priority_score || 0 }} 分
             </span>
           </div>
-          <el-button size="small" type="primary" plain style="margin-bottom:12px;width:100%" @click="expandFromPicked">以此节点为中心展开</el-button>
+          <el-button size="small" type="primary" plain style="margin-bottom:6px;width:100%" @click="expandFromPicked">以此节点为中心展开</el-button>
+          <el-button size="small" type="warning" plain style="margin-bottom:12px;width:100%;margin-left:0" @click="runAiChainNeighborhood">AI 串联当前邻域 (1跳)</el-button>
 
           <div style="margin-bottom:12px">
             <div style="font-size:12px;font-weight:600;margin-bottom:6px">为什么有价值：</div>

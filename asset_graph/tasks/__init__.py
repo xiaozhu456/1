@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .ai import ai_triage_task
+from .ai import ai_chain_task, ai_triage_task
 from .cli_tools import cli_tool_task
 from .common import (
     CRON_CATCHUP_MAX_AGE_HOURS,
@@ -65,6 +65,7 @@ __all__ = [
     "_rules_file",
     "_scope_from_project",
     "_should_auto_chain_cli",
+    "ai_chain_task",
     "ai_triage_task",
     "build_pivot_candidates",
     "celery_app",

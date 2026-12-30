@@ -151,3 +151,9 @@ class BatchFeedbackItem(VerificationFeedbackReq):
 
 class BatchVerificationFeedbackReq(BaseModel):
     items: list[BatchFeedbackItem] = Field(min_length=1, max_length=100)
+
+
+class AiChainReq(BaseModel):
+    mode: Literal["auto", "manual"] = "auto"
+    node_ids: list[str] = Field(default_factory=list, max_length=6)
+    max_groups: int = Field(default=5, ge=1, le=10)

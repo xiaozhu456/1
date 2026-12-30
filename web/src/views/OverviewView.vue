@@ -38,10 +38,14 @@ const funnel = ref<any>(null)
 const handoffLoading = ref(false)
 const spaStatus = ref<any>(null)
 const spaLoading = ref(false)
+const aiChains = ref<any[]>([])
+const aiChainLatestRun = ref<any>(null)
+const aiChainUrlMap = ref<Record<string, string>>({})
+const aiChainLoading = ref(false)
 
 async function refresh() {
   if (!props.projectId) return
-  const [ov, top, ovl, ch, st, ap, fn, sp] = await Promise.all([
+  const [ov, top, ovl, ch, st, ap, fn, sp, ac] = await Promise.all([
     api.overview(props.projectId),
     api.listNodes(props.projectId, { kind: 'service', only_rep: false, hide_suppressed: true, limit: 10 }),
     api.overlaps(),
@@ -50,11 +54,15 @@ async function refresh() {
     api.listAttackPaths(props.projectId, { limit: 30 }).catch(() => ({ items: [], by_pattern: {} })),
     api.getExpansionFunnel(props.projectId).catch(() => null),
     api.getSpaStatus(props.projectId).catch(() => null),
+    api.getAiChainResults(props.projectId, 20).catch(() => ({ items: [], node_url_to_id: {}, latest_run: null })),
   ])
   overview.value = ov
   scanStatus.value = st
   funnel.value = fn
   spaStatus.value = sp
+  aiChains.value = ac?.items || []
+  aiChainLatestRun.value = ac?.latest_run || null
+  aiChainUrlMap.value = ac?.node_url_to_id || {}
   attackPaths.value = ap?.items || []
   attackPathsByPattern.value = ap?.by_pattern || {}
   topAssets.value = (top?.items || []).slice().sort((a: any, b: any) => Number(b.priority_score || 0) - Number(a.priority_score || 0))
@@ -62,6 +70,43 @@ async function refresh() {
   changes.value = ch
   fanout.value = ov?.latest_run?.seed_fanout || {}
 }
+
+async function runAiChainAuto() {
+  if (!props.projectId) return
+  aiChainLoading.value = true
+  try {
+    const res = await api.runAiChainAnalysis(props.projectId, { mode: 'auto', max_groups: 5 })
+    ElMessage.success(`已发起多节点 AI 串联推演（批次 ${String(res.run_id || '').slice(0, 8)}），稍后点击刷新查看`)
+    window.setTimeout(refresh, 6000)
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '发起 AI 串联深挖失败')
+  } finally {
+    aiChainLoading.value = false
+  }
+}
+
+async function quickChainFeedback(row: any, verdict: 'false_positive' | 'needs_recheck') {
+  const nid = row?.entry_node_id
+  if (!nid) {
+    ElMessage.warning('未找到该链入口节点 ID')
+    return
+  }
+  try {
+    await api.submitVerificationFeedback(nid, {
+      verdict,
+      source: 'overview_ai_chain',
+      note: `AI 串联攻击链回标 (${String(row.chain_title || '').slice(0, 60)})`,
+    })
+    ElMessage.success(verdict === 'false_positive' ? '已标记链入口为误报 (-25)' : '已标记链入口需复核')
+    refresh()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '标注失败')
+  }
+}
+
+const spaCandidateCount = computed(() =>
+  Number(spaStatus.value?.spa_shell_count || 0) + Number(spaStatus.value?.alive_zero_ep_count || 0),
+)
 
 async function quickPathFeedback(row: any, verdict: 'false_positive' | 'needs_recheck') {
   const nid = row?.entry?.id
@@ -240,10 +285,20 @@ async function muteRule(row: any) {
             size="small"
             type="success"
             plain
+            :disabled="spaCandidateCount === 0"
             :loading="spaLoading"
             @click="triggerSpaRender"
           >
-            一键渲染 SPA ({{ (spaStatus.spa_shell_count || 0) + (spaStatus.alive_zero_ep_count || 0) }})
+            一键渲染 SPA ({{ spaCandidateCount }})
+          </el-button>
+          <el-button
+            size="small"
+            type="warning"
+            plain
+            :loading="aiChainLoading"
+            @click="runAiChainAuto"
+          >
+            AI 串联深挖
           </el-button>
           <el-button size="small" type="primary" :loading="handoffLoading" @click="copyHandoffBundle">复制 AI 喂料包 ({{ funnel.ai_ready_targets }})</el-button>
           <el-button size="small" plain :loading="handoffLoading" @click="downloadHandoffBundle">下载 JSON</el-button>
@@ -286,6 +341,81 @@ async function muteRule(row: any) {
         <span>降噪规则 <b>{{ overview?.suppression_rules_count || 0 }}</b></span>
         <span>鉴权离群点 <b style="color:#dc2626">{{ overview?.auth_outliers || 0 }}</b></span>
       </div>
+    </div>
+
+    <!-- AI 跨节点攻击链推演 -->
+    <div v-if="aiChains.length || aiChainLatestRun" class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">AI 跨节点攻击链推演（{{ aiChains.length }} 条串联链）</div>
+          <div class="card-sub">
+            将 SSO 家族、同机部署、测试↔生产镜像与 env_config 跨站引用的多个节点画像一次交给 LLM，推演跨信任边界的串联风险
+            <span v-if="aiChainLatestRun"> · 最近批次：{{ aiChainLatestRun.status }} ({{ aiChainLatestRun.mode }})</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <el-button size="small" @click="refresh">刷新</el-button>
+          <el-button size="small" type="warning" plain :loading="aiChainLoading" @click="runAiChainAuto">重新串联推演</el-button>
+        </div>
+      </div>
+      <el-empty v-if="!aiChains.length" description="串联推演任务执行中或暂无足够连通节点，稍后点击「刷新」查看" :image-size="48" />
+      <el-table v-else :data="aiChains" size="small" stripe max-height="360">
+        <el-table-column type="expand">
+          <template #default="{ row }">
+            <div style="padding:10px 18px;background:#f8fafc;font-size:12px;line-height:1.65">
+              <div v-if="row.why_multi_node"><strong>为何需多节点联合发现：</strong>{{ row.why_multi_node }}</div>
+              <div v-if="row.shared_state_or_token"><strong>共享状态 / 凭据 / 介质：</strong>{{ row.shared_state_or_token }}</div>
+              <div v-if="(row.preconditions || []).length"><strong>前提条件：</strong>{{ row.preconditions.join('；') }}</div>
+              <div v-if="(row.verification_steps || []).length" style="margin-top:4px">
+                <strong>只读 / 授权核查步骤：</strong>
+                <ol style="margin:4px 0 0 18px;padding:0">
+                  <li v-for="(step, idx) in row.verification_steps" :key="idx">{{ step }}</li>
+                </ol>
+              </div>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="等级 / 模式" width="120">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.severity === 'critical' ? 'danger' : row.severity === 'high' ? 'warning' : 'info'">
+              {{ row.severity === 'critical' ? '高危' : row.severity === 'high' ? '中高' : '中危' }}
+            </el-tag>
+            <div style="font-size:10px;color:#64748b;margin-top:2px">{{ row.mode === 'llm' ? `LLM (${row.model})` : '离线兜底' }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="跨站攻击链与信任边界" min-width="340">
+          <template #default="{ row }">
+            <div style="font-weight:600;color:#0f172a">{{ row.chain_title }}</div>
+            <div class="mono" style="font-size:11.5px;margin-top:2px">
+              <template v-for="(u, idx) in (row.node_sequence || [])" :key="u + idx">
+                <span v-if="idx > 0" style="color:#94a3b8"> → </span>
+                <a
+                  v-if="aiChainUrlMap[u]"
+                  href="javascript:void(0)"
+                  style="color:#0284c7;text-decoration:none"
+                  @click="emit('open-node', aiChainUrlMap[u])"
+                >{{ u.replace(/^https?:\/\//, '') }}</a>
+                <span v-else>{{ u.replace(/^https?:\/\//, '') }}</span>
+              </template>
+            </div>
+            <div v-if="row.trust_boundary_crossed" style="font-size:11px;color:#475569;margin-top:2px">
+              边界跨越：{{ row.trust_boundary_crossed }}
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="关联依据" min-width="150">
+          <template #default="{ row }">
+            <span v-for="rt in (row.reason_tags || []).slice(0, 3)" :key="rt" class="reason-tag">{{ rt }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="150" fixed="right">
+          <template #default="{ row }">
+            <el-button v-if="row.entry_node_id" size="small" link type="primary" @click="emit('open-graph', row.entry_node_id)">看图</el-button>
+            <el-button v-if="row.entry_node_id" size="small" link type="warning" @click="quickChainFeedback(row, 'needs_recheck')">复核</el-button>
+            <el-button v-if="row.entry_node_id" size="small" link type="info" @click="quickChainFeedback(row, 'false_positive')">误报</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
     </div>
 
     <!-- 图谱级攻击路径自动合成 (v3.2) -->

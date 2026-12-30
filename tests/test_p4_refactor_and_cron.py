@@ -45,7 +45,7 @@ class _FakeRedis:
 
 @unittest.skipUnless(_HAS_WORKER_DEPS, "celery/redis/croniter not installed in local env")
 class P4WorkerAndCronCatchupTests(unittest.TestCase):
-    def test_worker_facade_registers_all_17_tasks_and_routes(self) -> None:
+    def test_worker_facade_registers_all_18_tasks_and_routes(self) -> None:
         from asset_graph import worker
 
         expected = {
@@ -62,6 +62,7 @@ class P4WorkerAndCronCatchupTests(unittest.TestCase):
             "asset_graph.worker.multi_mapping_task",
             "asset_graph.worker.recorrelate_task",
             "asset_graph.worker.ai_triage_task",
+            "asset_graph.worker.ai_chain_task",
             "asset_graph.worker.dispatch_notifications_task",
             "asset_graph.worker.dispatch_daily_digest_task",
             "asset_graph.worker.scheduler_tick_task",
@@ -213,7 +214,7 @@ class P4ApiRouterParityTests(unittest.TestCase):
                         continue
                     router_pairs.append((m, path))
         self.assertEqual(len(router_pairs), len(set(router_pairs)), "duplicate (method, path) routes found")
-        self.assertEqual(len(router_pairs), 76)
+        self.assertEqual(len(router_pairs), 78)
 
         schema_paths = api_main.app.openapi().get("paths") or {}
         openapi_pairs: set[tuple[str, str]] = set()
@@ -245,6 +246,8 @@ class P4ApiRouterParityTests(unittest.TestCase):
             ("GET", "/api/v1/projects/{pid}/spa-status"),
             ("POST", "/api/v1/projects/{pid}/spa-render"),
             ("POST", "/api/v1/projects/{pid}/ai-triage"),
+            ("POST", "/api/v1/projects/{pid}/ai-chain-analysis"),
+            ("GET", "/api/v1/projects/{pid}/ai-chain-results"),
             ("GET", "/api/v1/projects/{pid}/export"),
             ("POST", "/api/v1/notifications/test"),
         }

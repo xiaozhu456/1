@@ -160,11 +160,11 @@ def build_heuristic_brief(url: str, context_pack: dict[str, Any]) -> dict[str, A
 
 def build_triage_prompt(url: str, context_pack: dict[str, Any]) -> str:
     """Render a compact, redacted JSON-only analysis prompt for an OpenAI-compatible LLM."""
-    compact = json.dumps(context_pack, ensure_ascii=False)[:7000]
+    compact = json.dumps(context_pack, ensure_ascii=False)[:12000]
     compact = redact_secrets(compact)
     return (
-        "你是资深授权资产暴露面分析助手。请基于以下资产采集上下文（纯事实数据），输出严格 JSON 对象（不要 Markdown 代码块），字段：\n"
-        '{"summary": "一句话定性", "auth_assessment": "鉴权与白名单判断", "attack_surface_notes": ["关键观察"], '
+        "你是资深授权资产暴露面分析助手。请基于以下资产采集上下文（纯事实数据，含邻居精简画像 neighbor_profiles 与图谱路径 attack_paths），输出严格 JSON 对象（不要 Markdown 代码块），字段：\n"
+        '{"summary": "一句话定性", "auth_assessment": "鉴权、白名单与关联节点认证协同判断", "attack_surface_notes": ["关键观察（可结合邻居画像）"], '
         '"next_checks": ["按ROI排序的可执行只读/授权核查步骤"], "risk_tags": ["仅限 auth_bypass_hint/origin_exposure/console_exposed/legacy_api/secret_exposure/cors_risk/version_auth_gap/b_side_exposed/sourcemap_leak/shadow_asset"], '
         '"suggested_boost": -5到20整数, "confidence": 0.0-1.0}\n'
         f"目标：{url}\n"
@@ -228,10 +228,10 @@ def analyze_node_with_llm(
         raw_tags = parsed.get("risk_tags") or []
         clean_tags = sorted({str(t).strip().lower() for t in raw_tags if str(t).strip().lower() in _VALID_RISK_TAGS})
         return {
-            "summary": redact_secrets(str(parsed.get("summary") or ""))[:400],
-            "auth_assessment": redact_secrets(str(parsed.get("auth_assessment") or ""))[:400],
-            "attack_surface_notes": [redact_secrets(str(x))[:200] for x in (parsed.get("attack_surface_notes") or [])][:10],
-            "next_checks": [redact_secrets(str(x))[:200] for x in (parsed.get("next_checks") or [])][:10],
+            "summary": redact_secrets(str(parsed.get("summary") or ""))[:500],
+            "auth_assessment": redact_secrets(str(parsed.get("auth_assessment") or ""))[:900],
+            "attack_surface_notes": [redact_secrets(str(x))[:300] for x in (parsed.get("attack_surface_notes") or [])][:10],
+            "next_checks": [redact_secrets(str(x))[:300] for x in (parsed.get("next_checks") or [])][:10],
             "risk_tags": clean_tags[:8],
             "suggested_boost": _clamp_boost(parsed.get("suggested_boost", 0)),
             "confidence": max(0.0, min(1.0, float(parsed.get("confidence") or 0.6))),
@@ -241,3 +241,170 @@ def analyze_node_with_llm(
         }
     except Exception:
         return build_heuristic_brief(url, context_pack)
+
+
+_VALID_CHAIN_SEVS = frozenset({"critical", "high", "medium"})
+
+
+def build_chain_prompt(subgraph_pack: dict[str, Any]) -> str:
+    """Render a compact, redacted multi-node subgraph prompt for cross-site attack-chain reasoning."""
+    compact = json.dumps(subgraph_pack, ensure_ascii=False)[:16000]
+    compact = redact_secrets(compact)
+    return (
+        "你是资深授权红队架构与暴露面分析专家。下方是一个由图谱关联/跨站引用/同机部署/SSO 家族聚合成的**多节点子图**（包含每个节点的真实画像、接口、鉴权模式、白名单、回调参数、环境变量配置与边关系）。\n"
+        "请不要逐站复述单站暴露面！请把多个节点的薄弱点**串联起来思考**：信任边界如何跨越、凭据/Cookie/Token/对象存储/配置如何共享或传递、哪个低权或弱防护入口能影响另一个核心节点。\n"
+        "严格输出合法 JSON 对象（不要 Markdown 代码块，不要编造未出现的域名或接口）：\n"
+        '{"chain_summary": "一句话概括该子图的核心跨站风险与信任边界", '
+        '"chains": [{"chain_title": "跨站攻击链标题", "severity": "critical|high|medium", "confidence": 0.0, '
+        '"node_sequence": ["https://entry...", "https://pivot...", "https://target..."], '
+        '"trust_boundary_crossed": "例如：C端匿名 -> SSO回调 -> 业务会话 -> WS/后台", '
+        '"shared_state_or_token": "共享凭据/Cookie/Header/桶/配置键", '
+        '"preconditions": ["前提条件"], '
+        '"verification_steps": ["按ROI排序的只读/授权核查步骤"], '
+        '"why_multi_node": "解释为什么单看任意一个节点发现不了这条链"}]}\n'
+        f"子图上下文：{compact}"
+    )
+
+
+def build_heuristic_chain_brief(subgraph_pack: dict[str, Any]) -> dict[str, Any]:
+    """Deterministic offline fallback producing multi-node chain hypotheses when LLM is unavailable."""
+    nodes = list(subgraph_pack.get("nodes") or [])
+    edges = list(subgraph_pack.get("edges") or [])
+    base_paths = list(subgraph_pack.get("baseline_attack_paths") or [])
+    shared = dict(subgraph_pack.get("shared_artifacts") or {})
+    urls = [str(n.get("url") or "") for n in nodes if n.get("url")]
+
+    chains: list[dict[str, Any]] = []
+    for bp in base_paths[:3]:
+        seq = [u for u in (bp.get("entry_url"), bp.get("target_url")) if u]
+        chains.append({
+            "chain_title": str(bp.get("title") or bp.get("pattern") or "规则合成跨节点链")[:120],
+            "severity": str(bp.get("severity") or "high") if str(bp.get("severity") or "") in _VALID_CHAIN_SEVS else "high",
+            "confidence": round(min(1.0, max(0.3, float(bp.get("confidence") or 70) / 100.0)), 2),
+            "node_sequence": list(dict.fromkeys(seq)) or urls[:2],
+            "trust_boundary_crossed": str(bp.get("pattern") or "cross_node_edge"),
+            "shared_state_or_token": ", ".join((shared.get("shared_ips") or [])[:2] + (shared.get("shared_token_headers") or [])[:2]) or "图谱边/引用关系",
+            "preconditions": ["目标均在授权范围内"],
+            "verification_steps": [str(bp.get("next_step") or "对比两端鉴权与回调/配置边界")],
+            "why_multi_node": "由图谱规则跨节点关联合成（当前为离线启发式兜底，配置 LLM 后可做深度语义推演）。",
+        })
+
+    if not chains and len(nodes) >= 2:
+        sorted_nodes = sorted(nodes, key=lambda x: (-int(x.get("priority_score") or 0), str(x.get("url") or "")))
+        seq = [str(n.get("url") or "") for n in sorted_nodes[:3] if n.get("url")]
+        rels = sorted({str(e.get("rel") or "") for e in edges if e.get("rel")})
+        chains.append({
+            "chain_title": f"关联子图协同核查：{subgraph_pack.get('label') or 'multi_node'}",
+            "severity": "medium",
+            "confidence": 0.5,
+            "node_sequence": seq,
+            "trust_boundary_crossed": " -> ".join(rels[:3]) or "implicit_ref",
+            "shared_state_or_token": ", ".join((shared.get("shared_token_headers") or [])[:3] + (shared.get("shared_ips") or [])[:2]) or "跨站引用/同源配置",
+            "preconditions": ["需结合授权会话核查跨站凭据传递"],
+            "verification_steps": [
+                f"对比 {', '.join(seq[:3])} 的鉴权模式、whitelist_paths 与 callback_params，确认弱端是否可影响强端。",
+                "检查跨站跳转载荷与共享令牌存储键（localStorage/cookie）在注销/切换账号后是否隔离。",
+            ],
+            "why_multi_node": "当前为离线启发式兜底；节点间存在显式边或运行时配置引用关系。",
+        })
+
+    return {
+        "chain_summary": f"子图 {subgraph_pack.get('label') or ''} 含 {len(nodes)} 个服务节点与 {len(edges)} 条关系（离线启发式汇总）。"[:400],
+        "chains": chains[:4],
+        "mode": "heuristic",
+        "model": "rule-chain-v1",
+        "analyzed_at": utc_now_iso(),
+    }
+
+
+def analyze_subgraph_with_llm(
+    subgraph_pack: dict[str, Any],
+    *,
+    api_base: str | None = None,
+    api_key: str | None = None,
+    model: str | None = None,
+    timeout: float = 45.0,
+) -> dict[str, Any]:
+    """Call an OpenAI-compatible LLM on a multi-node subgraph to synthesize cross-site attack chains."""
+    eff_key = (api_key if api_key is not None else os.environ.get("AG_LLM_API_KEY", "")).strip()
+    eff_base = (api_base if api_base is not None else os.environ.get("AG_LLM_API_BASE", "https://api.openai.com/v1")).strip().rstrip("/")
+    eff_model = (model if model is not None else os.environ.get("AG_LLM_MODEL", "gpt-4o-mini")).strip()
+
+    if not eff_key or not eff_base.startswith(("http://", "https://")):
+        return build_heuristic_chain_brief(subgraph_pack)
+
+    endpoint = f"{eff_base}/chat/completions"
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {eff_key}",
+    }
+    base_payload: dict[str, Any] = {
+        "model": eff_model,
+        "temperature": 0.25,
+        "messages": [
+            {
+                "role": "system",
+                "content": "输出合法 JSON，聚焦授权资产的多节点串联推演与防御核查，不要编造上下文未提供的域名或接口。",
+            },
+            {"role": "user", "content": build_chain_prompt(subgraph_pack)},
+        ],
+    }
+
+    delays = (1.5, 4.0)
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+            resp: httpx.Response | None = None
+            for attempt in range(len(delays) + 1):
+                payload = dict(base_payload)
+                if attempt == 0:
+                    payload["response_format"] = {"type": "json_object"}
+                resp = client.post(endpoint, json=payload, headers=headers)
+                if resp.status_code == 400 and attempt == 0:
+                    resp = client.post(endpoint, json=base_payload, headers=headers)
+                if resp.status_code not in (429, 502, 503, 504) or attempt >= len(delays):
+                    break
+                time.sleep(delays[attempt])
+            assert resp is not None
+            resp.raise_for_status()
+            raw = resp.json()
+        content = str((((raw.get("choices") or [{}])[0].get("message") or {}).get("content")) or "").strip()
+        parsed = _extract_json_object(content)
+        if not isinstance(parsed, dict):
+            return build_heuristic_chain_brief(subgraph_pack)
+
+        clean_chains: list[dict[str, Any]] = []
+        for ch in (parsed.get("chains") or [])[:5]:
+            if not isinstance(ch, dict):
+                continue
+            sev = str(ch.get("severity") or "high").strip().lower()
+            if sev not in _VALID_CHAIN_SEVS:
+                sev = "high"
+            try:
+                conf = max(0.0, min(1.0, float(ch.get("confidence") or 0.65)))
+            except (TypeError, ValueError):
+                conf = 0.65
+            seq = [redact_secrets(str(u))[:240] for u in (ch.get("node_sequence") or []) if str(u).strip()][:6]
+            if not seq:
+                continue
+            clean_chains.append({
+                "chain_title": redact_secrets(str(ch.get("chain_title") or "跨站攻击链"))[:180],
+                "severity": sev,
+                "confidence": round(conf, 2),
+                "node_sequence": seq,
+                "trust_boundary_crossed": redact_secrets(str(ch.get("trust_boundary_crossed") or ""))[:240],
+                "shared_state_or_token": redact_secrets(str(ch.get("shared_state_or_token") or ""))[:240],
+                "preconditions": [redact_secrets(str(x))[:200] for x in (ch.get("preconditions") or [])][:6],
+                "verification_steps": [redact_secrets(str(x))[:300] for x in (ch.get("verification_steps") or [])][:8],
+                "why_multi_node": redact_secrets(str(ch.get("why_multi_node") or ""))[:320],
+            })
+        if not clean_chains:
+            return build_heuristic_chain_brief(subgraph_pack)
+        return {
+            "chain_summary": redact_secrets(str(parsed.get("chain_summary") or ""))[:500],
+            "chains": clean_chains,
+            "mode": "llm",
+            "model": eff_model,
+            "analyzed_at": utc_now_iso(),
+        }
+    except Exception:
+        return build_heuristic_chain_brief(subgraph_pack)

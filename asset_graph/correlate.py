@@ -1851,6 +1851,292 @@ def _is_ip_literal(val: str) -> bool:
         return False
 
 
+_STRONG_SUBGRAPH_RELS = frozenset({
+    EdgeRel.SSO_LINKED.value,
+    EdgeRel.C_B_HINT.value,
+    EdgeRel.ENV_PAIR.value,
+    EdgeRel.ORIGIN_CANDIDATE.value,
+    EdgeRel.SERVICE_BOUNDARY.value,
+    EdgeRel.CUSTOM_SIG_GROUP.value,
+})
+
+
+def build_ai_subgraphs(
+    store: SQLiteAssetStore,
+    project: str,
+    *,
+    node_ids: list[str] | None = None,
+    max_groups: int = 5,
+    max_nodes_per_group: int = 6,
+) -> list[dict[str, Any]]:
+    """Build compact connected multi-node subgraphs for cross-site AI chain reasoning.
+
+    Supports both:
+    - Manual mode (`node_ids` with 2-6 services)
+    - Auto mode (connected components across explicit graph edges, non-CDN shared IPs,
+      and implicit runtime `env_config_map` / endpoint / clue host references).
+    """
+    from urllib.parse import urlsplit as _us
+    from .export import build_neighbor_profile
+
+    all_nodes = store.list_nodes(project, include_inferred=True)
+    by_id = {n["id"]: n for n in all_nodes}
+    edges = store.list_edges(project)
+
+    usable_svcs = {n["id"]: n for n in all_nodes if _is_usable_service(n)}
+    if len(usable_svcs) < 2:
+        return []
+
+    svc_eps: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    ip_to_svcs: dict[str, set[str]] = defaultdict(set)
+    dom_to_ips: dict[str, set[str]] = defaultdict(set)
+    svc_to_ips: dict[str, set[str]] = defaultdict(set)
+    svc_to_certs: dict[str, set[str]] = defaultdict(set)
+    svc_ref_hosts: dict[str, set[str]] = defaultdict(set)
+
+    for e in edges:
+        rel = str(e.get("rel") or "")
+        src_id, dst_id = e["src_id"], e["dst_id"]
+        src_n, dst_n = by_id.get(src_id), by_id.get(dst_id)
+        if not src_n or not dst_n:
+            continue
+        if rel == EdgeRel.EXPOSES_ENDPOINT.value and src_id in usable_svcs and dst_n["kind"] == NodeKind.ENDPOINT.value:
+            svc_eps[src_id].append(dst_n)
+            ep_key = str(dst_n.get("canonical_key") or "")
+            if "://" in ep_key:
+                for token in ep_key.split():
+                    if token.startswith(("http://", "https://")):
+                        eh = (_us(token).hostname or "").lower()
+                        if eh:
+                            svc_ref_hosts[src_id].add(eh)
+        elif rel == EdgeRel.SERVES.value and src_n["kind"] == NodeKind.IP.value and dst_id in usable_svcs:
+            ip_to_svcs[src_id].add(dst_id)
+            svc_to_ips[dst_id].add(src_id)
+        elif rel == EdgeRel.RESOLVES_TO.value and src_n["kind"] == NodeKind.DOMAIN.value and dst_n["kind"] == NodeKind.IP.value:
+            dom_to_ips[src_n["canonical_key"]].add(dst_id)
+        elif rel == EdgeRel.PRESENTS_CERT.value and src_id in usable_svcs and dst_n["kind"] == NodeKind.CERT.value:
+            svc_to_certs[src_id].add(dst_n["canonical_key"])
+        elif rel == EdgeRel.DISCOVERED_BY_CLUE.value and src_id in usable_svcs and dst_n["kind"] == NodeKind.CLUE.value:
+            cp = dst_n.get("props") or {}
+            ct = str(cp.get("clue_type") or "")
+            val = str(cp.get("value") or "").strip()
+            if ct in (ClueType.ENV_HOST.value, ClueType.INTERNAL_TOPOLOGY.value) and val:
+                vh = (_us(val if "://" in val else f"https://{val}").hostname or "").lower()
+                if vh and "." in vh:
+                    svc_ref_hosts[src_id].add(vh)
+
+    for sid, sn in usable_svcs.items():
+        host = (_us(str(sn.get("canonical_key") or "")).hostname or str((sn.get("props") or {}).get("host") or "")).lower()
+        for ip_id in dom_to_ips.get(host, ()):
+            ip_to_svcs[ip_id].add(sid)
+            svc_to_ips[sid].add(ip_id)
+        pr = sn.get("props") or {}
+        fi = pr.get("frontend_intel") if isinstance(pr.get("frontend_intel"), dict) else {}
+        env_map = fi.get("env_config_map") if isinstance(fi.get("env_config_map"), dict) else {}
+        for v in env_map.values():
+            sv = str(v or "").strip()
+            if "://" in sv:
+                vh = (_us(sv).hostname or "").lower()
+                if vh and "." in vh:
+                    svc_ref_hosts[sid].add(vh)
+        for mc in (pr.get("meta_clues") or []):
+            sm = str(mc or "").strip()
+            if "://" in sm:
+                vh = (_us(sm).hostname or "").lower()
+                if vh and "." in vh:
+                    svc_ref_hosts[sid].add(vh)
+
+    svc_by_host: dict[str, dict[str, Any]] = {}
+    for sid, sn in usable_svcs.items():
+        h = (_us(str(sn.get("canonical_key") or "")).hostname or str((sn.get("props") or {}).get("host") or "")).lower()
+        if not h:
+            continue
+        cur = svc_by_host.get(h)
+        if not cur or int(sn.get("priority_score") or 0) > int(cur.get("priority_score") or 0):
+            svc_by_host[h] = sn
+
+    # Collect weighted candidate edges between usable services
+    cand_edges: list[dict[str, Any]] = []
+    seen_edge_keys: set[tuple[str, str, str]] = set()
+
+    def _add_edge(a: str, b: str, rel: str, ev: str, weight: int) -> None:
+        if a == b or a not in usable_svcs or b not in usable_svcs:
+            return
+        if _is_same_host_web_pair(usable_svcs[a], usable_svcs[b]):
+            return
+        k = (min(a, b), max(a, b), rel)
+        if k in seen_edge_keys:
+            return
+        seen_edge_keys.add(k)
+        cand_edges.append({"src_id": a, "dst_id": b, "rel": rel, "evidence": str(ev)[:120], "weight": weight})
+
+    for e in edges:
+        rel = str(e.get("rel") or "")
+        if rel in _STRONG_SUBGRAPH_RELS:
+            _add_edge(e["src_id"], e["dst_id"], rel, str(e.get("evidence_ref") or rel), 10)
+
+    for ip_id, sids in ip_to_svcs.items():
+        ip_node = by_id.get(ip_id)
+        if not ip_node or _is_cdn_ip_node(ip_node):
+            continue
+        uniq = sorted(sids)
+        if 2 <= len(uniq) <= 8:
+            for i in range(len(uniq)):
+                for j in range(i + 1, len(uniq)):
+                    _add_edge(uniq[i], uniq[j], "shared_non_cdn_ip", ip_node["canonical_key"], 7)
+
+    for sid, ref_hosts in svc_ref_hosts.items():
+        for rh in ref_hosts:
+            tn = svc_by_host.get(rh)
+            if tn and tn["id"] != sid:
+                _add_edge(sid, tn["id"], "env_config_ref", f"ref:{rh}", 9)
+
+    all_aps = synthesize_attack_paths(store, project, limit=120)
+
+    def _pack_group(group_ids: list[str], idx: int) -> dict[str, Any]:
+        gset = set(group_ids)
+        g_nodes = [usable_svcs[sid] for sid in group_ids]
+        g_nodes.sort(key=lambda x: (-int(x.get("priority_score") or 0), x["canonical_key"]))
+        g_edges = [
+            {
+                "from": usable_svcs[ce["src_id"]]["canonical_key"],
+                "to": usable_svcs[ce["dst_id"]]["canonical_key"],
+                "rel": ce["rel"],
+                "evidence": ce["evidence"],
+            }
+            for ce in cand_edges
+            if ce["src_id"] in gset and ce["dst_id"] in gset
+        ]
+        packed_nodes: list[dict[str, Any]] = []
+        ip_counts: dict[str, int] = defaultdict(int)
+        cert_counts: dict[str, int] = defaultdict(int)
+        hdr_counts: dict[str, int] = defaultdict(int)
+        auth_schemes: set[str] = set()
+        for sn in g_nodes:
+            prof = build_neighbor_profile(sn, endpoints=svc_eps.get(sn["id"]))
+            pr = sn.get("props") or {}
+            fi = pr.get("frontend_intel") if isinstance(pr.get("frontend_intel"), dict) else {}
+            env_map = fi.get("env_config_map") if isinstance(fi.get("env_config_map"), dict) else {}
+            if env_map:
+                prof["env_config_map"] = {str(k)[:48]: str(v)[:140] for k, v in list(env_map.items())[:12]}
+            sm_hints = pr.get("sourcemap_comment_hints") or []
+            if sm_hints:
+                prof["sourcemap_comment_hints"] = [str(x)[:120] for x in sm_hints[:5]]
+            packed_nodes.append(prof)
+            auth_schemes.add(str(sn.get("auth_scheme") or "unknown"))
+            for ip_id in svc_to_ips.get(sn["id"], ()):
+                ipn = by_id.get(ip_id)
+                if ipn and not _is_cdn_ip_node(ipn):
+                    ip_counts[ipn["canonical_key"]] += 1
+            for ck in svc_to_certs.get(sn["id"], ()):
+                cert_counts[ck] += 1
+            for hk in prof.get("token_header") or []:
+                hdr_counts[str(hk)] += 1
+
+        shared_ips = [k for k, c in ip_counts.items() if c >= 2][:6]
+        shared_certs = [k[:24] for k, c in cert_counts.items() if c >= 2][:6]
+        shared_hdrs = [k for k, c in hdr_counts.items() if c >= 2][:6]
+
+        base_aps = [
+            {
+                "pattern": ap.get("pattern"),
+                "title": ap.get("title"),
+                "severity": ap.get("severity"),
+                "score": ap.get("score"),
+                "confidence": ap.get("confidence"),
+                "entry_url": ap["entry"]["url"],
+                "target_url": ap["target"]["url"],
+                "signals": (ap.get("signals") or [])[:4],
+                "next_step": ap.get("next_step", ""),
+            }
+            for ap in all_aps
+            if ap["entry"]["id"] in gset and ap["target"]["id"] in gset
+        ][:6]
+
+        rel_tags = sorted({e["rel"] for e in g_edges})
+        avg_score = sum(int(n.get("priority_score") or 0) for n in g_nodes) / max(1, len(g_nodes))
+        boundary_bonus = 15 if (auth_schemes & _WEAK_AUTH_SCHEMES) and (auth_schemes & _STRONG_AUTH_SCHEMES) else 0
+        sg_score = int(round(avg_score + 12 * len(rel_tags) + boundary_bonus + 10 * len(base_aps)))
+        top_hosts = [(_us(n["canonical_key"]).hostname or n["canonical_key"]) for n in g_nodes[:3]]
+        return {
+            "subgraph_id": f"sg-{idx}-{g_nodes[0]['id'][:8]}",
+            "label": " ↔ ".join(top_hosts),
+            "node_ids": [n["id"] for n in g_nodes],
+            "node_urls": [n["canonical_key"] for n in g_nodes],
+            "reason_tags": rel_tags,
+            "score": sg_score,
+            "nodes": packed_nodes,
+            "edges": g_edges[:24],
+            "shared_artifacts": {
+                "shared_ips": shared_ips,
+                "shared_certs": shared_certs,
+                "shared_token_headers": shared_hdrs,
+            },
+            "baseline_attack_paths": base_aps,
+        }
+
+    # Manual mode: caller specified exact 2-6 service node IDs
+    if node_ids:
+        picked = [str(nid).strip() for nid in dict.fromkeys(node_ids) if str(nid).strip() in usable_svcs][:max(2, int(max_nodes_per_group))]
+        if len(picked) < 2:
+            return []
+        return [_pack_group(picked, 1)]
+
+    # Auto mode: Union-Find connected components across candidate edges
+    parent: dict[str, str] = {}
+
+    def _find(x: str) -> str:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: str, b: str) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    adj: dict[str, list[tuple[int, str]]] = defaultdict(list)
+    for ce in cand_edges:
+        _union(ce["src_id"], ce["dst_id"])
+        adj[ce["src_id"]].append((ce["weight"], ce["dst_id"]))
+        adj[ce["dst_id"]].append((ce["weight"], ce["src_id"]))
+
+    comps: dict[str, list[str]] = defaultdict(list)
+    for nid in parent:
+        comps[_find(nid)].append(nid)
+
+    cap = max(2, min(int(max_nodes_per_group), 6))
+    packed: list[dict[str, Any]] = []
+    for idx, members in enumerate(comps.values(), start=1):
+        if len(members) < 2:
+            continue
+        members.sort(key=lambda sid: (-int(usable_svcs[sid].get("priority_score") or 0), usable_svcs[sid]["canonical_key"]))
+        if len(members) > cap:
+            # BFS from highest-value anchor choosing strongest connected neighbors
+            chosen = [members[0]]
+            chosen_set = {members[0]}
+            while len(chosen) < cap:
+                best_cand: tuple[int, int, str] | None = None
+                for cid in list(chosen):
+                    for w, nb in adj.get(cid, ()):
+                        if nb in chosen_set:
+                            continue
+                        rank = (w, int(usable_svcs[nb].get("priority_score") or 0), nb)
+                        if best_cand is None or rank > best_cand:
+                            best_cand = rank
+                if best_cand is None:
+                    break
+                chosen.append(best_cand[2])
+                chosen_set.add(best_cand[2])
+            members = chosen
+        packed.append(_pack_group(members, idx))
+
+    packed.sort(key=lambda x: (-int(x["score"]), -len(x["edges"]), x["label"]))
+    return packed[: max(1, min(int(max_groups), 10))]
+
+
 def compute_seed_fanout(store: SQLiteAssetStore, project: str, seed_ids: list[str]) -> dict[str, dict[str, int]]:
     """Trace `discovered_from_id` ancestry back to root seeds to quantify expansion fanout."""
     nodes = store.list_nodes(project, include_inferred=False)

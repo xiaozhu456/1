@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from ...db.pg_store import PGAssetStore
 from ...models import NodeKind, ScanStatus, normalize_domain
 from ...worker import (
+    ai_chain_task,
     ai_triage_task,
     build_pivot_candidates,
     cli_tool_task,
@@ -27,7 +28,7 @@ from ...worker import (
 )
 from ..auth import require_admin
 from ..deps import get_store
-from ..schemas import CliToolRunReq, FreeIntelRunReq, LlmProbeReq, MultiMappingReq, PivotRunReq
+from ..schemas import AiChainReq, CliToolRunReq, FreeIntelRunReq, LlmProbeReq, MultiMappingReq, PivotRunReq
 
 router = APIRouter()
 
@@ -441,3 +442,89 @@ def trigger_spa_render(
     )
     task = spa_render_task.delay(run_id, pid, max_services=max_services, capture_screenshot=capture_screenshot)
     return {"run_id": run_id, "task_id": task.id, "max_services": max_services, "capture_screenshot": capture_screenshot}
+
+
+# ---- Multi-Node Subgraph AI Chain Analysis ----
+@router.post("/api/v1/projects/{pid}/ai-chain-analysis")
+def trigger_ai_chain_analysis(
+    pid: str,
+    req: AiChainReq,
+    _user: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    store = get_store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    clean_ids = [str(x).strip() for x in (req.node_ids or []) if str(x).strip()][:6]
+    if req.mode == "manual" and len(clean_ids) < 2:
+        raise HTTPException(status_code=400, detail="手动串联模式至少需要选择 2 个服务节点")
+    run_id = store.create_scan_run(pid, mode="passive_only", trigger_type="manual")
+    store.update_scan_run(
+        run_id,
+        status=ScanStatus.PENDING,
+        stats={"source": "ai_chain", "mode": req.mode, "node_ids": clean_ids, "max_groups": req.max_groups},
+    )
+    task = ai_chain_task.delay(run_id, pid, mode=req.mode, node_ids=clean_ids, max_groups=req.max_groups)
+    return {"run_id": run_id, "task_id": task.id, "mode": req.mode, "node_count": len(clean_ids), "max_groups": req.max_groups}
+
+
+@router.get("/api/v1/projects/{pid}/ai-chain-results")
+def get_ai_chain_results(
+    pid: str,
+    limit: int = Query(20, ge=1, le=50),
+    _user: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    store = get_store()
+    if not store.get_project(pid):
+        raise HTTPException(status_code=404, detail="project not found")
+    runs = store.list_scan_runs(pid, limit=40)
+    url_to_id: dict[str, str] = {}
+    for n in store.list_nodes(pid, NodeKind.SERVICE):
+        url_to_id[str(n["canonical_key"])] = str(n["id"])
+    items: list[dict[str, Any]] = []
+    latest_run: dict[str, Any] | None = None
+    for r in runs:
+        st = r.get("stats") or {}
+        if st.get("source") != "ai_chain":
+            continue
+        if latest_run is None:
+            latest_run = {
+                "run_id": r["id"],
+                "status": r["status"],
+                "mode": st.get("mode", "auto"),
+                "subgraphs_analyzed": st.get("subgraphs_analyzed", 0),
+                "total_chains": st.get("total_chains", 0),
+                "modes": st.get("modes") or {},
+                "created_at": r.get("created_at"),
+                "finished_at": r.get("finished_at"),
+                "error_summary": r.get("error_summary") or "",
+            }
+        for sg in (st.get("results") or []):
+            for ch in (sg.get("chains") or []):
+                seq = list(ch.get("node_sequence") or [])
+                entry_url = seq[0] if seq else ""
+                items.append({
+                    **ch,
+                    "run_id": r["id"],
+                    "subgraph_id": sg.get("subgraph_id"),
+                    "subgraph_label": sg.get("label"),
+                    "reason_tags": sg.get("reason_tags") or [],
+                    "shared_artifacts": sg.get("shared_artifacts") or {},
+                    "chain_summary": sg.get("chain_summary") or "",
+                    "mode": sg.get("mode") or "heuristic",
+                    "model": sg.get("model") or "",
+                    "analyzed_at": sg.get("analyzed_at") or r.get("finished_at") or "",
+                    "entry_node_id": url_to_id.get(entry_url, (sg.get("node_ids") or [""])[0]),
+                })
+                if len(items) >= limit:
+                    break
+            if len(items) >= limit:
+                break
+        if len(items) >= limit:
+            break
+    return {
+        "project_id": pid,
+        "latest_run": latest_run,
+        "total": len(items),
+        "node_url_to_id": url_to_id,
+        "items": items,
+    }
