@@ -82,13 +82,15 @@ def run_scan_task(run_id: str, project_id: str, mode: str = "incremental") -> di
 
     publish_run_event(run_id, {"type": "started", "run_id": run_id, "mode": mode})
     from ..probe import make_dns_resolver
-    doh_url = str((proj.get("policy_json") or {}).get("doh_url") or os.getenv("ASSET_GRAPH_DOH_URL", "https://dns.alidns.com/resolve"))
+    policy = proj.get("policy_json") or {}
+    doh_url = str(policy.get("doh_url") or os.getenv("ASSET_GRAPH_DOH_URL", "https://dns.alidns.com/resolve"))
+    proxy_url = str(policy.get("proxy_url") or "").strip() or None
     runner = AssetGraphRunner(
         cfg,
         out_dir,
         store=store,
         rules_path=_rules_file(),
-        resolver=make_dns_resolver(doh_url),
+        resolver=make_dns_resolver(doh_url, proxy_url=proxy_url),
         stop_event=stop_evt,
         on_progress=_on_progress,
         write_exports=True,

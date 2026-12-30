@@ -128,21 +128,31 @@ def resolve_host_ips(host: str, *, resolver: Callable[[str], list[str]] | None =
 
 
 _FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+_RESERVED_CLASS_E_NET = ipaddress.ip_network("240.0.0.0/4")
+_POISONED_IPS = frozenset({"2001::1"})
 
 
 def is_fake_ip(ip: str) -> bool:
-    """Return True when IP falls in RFC 2544 benchmarking / Clash Fake-IP range (198.18.0.0/15)."""
+    """Return True when IP falls in Clash Fake-IP (198.18.0.0/15), Class E reserved (240.0.0.0/4), or known poisoned IPv6."""
     norm = normalize_ip(ip)
     if not norm:
         return False
+    if norm in _POISONED_IPS:
+        return True
     try:
-        return ipaddress.ip_address(norm) in _FAKE_IP_NET
+        addr = ipaddress.ip_address(norm)
+        return addr in _FAKE_IP_NET or (addr.version == 4 and addr in _RESERVED_CLASS_E_NET)
     except ValueError:
         return False
 
 
-def resolve_host_ips_doh(host: str, doh_url: str = "https://dns.alidns.com/resolve", timeout: float = 4.0) -> list[str]:
-    """Resolve IPv4 A records over DNS-over-HTTPS (bypasses UDP:53 Fake-IP hijacking)."""
+def resolve_host_ips_doh(
+    host: str,
+    doh_url: str = "https://dns.alidns.com/resolve",
+    timeout: float = 4.0,
+    proxy_url: str | None = None,
+) -> list[str]:
+    """Resolve IPv4 A records over DNS-over-HTTPS (optionally routed through an HTTP proxy)."""
     import json
     from urllib.parse import urlencode
     from urllib.request import Request, urlopen
@@ -152,10 +162,20 @@ def resolve_host_ips_doh(host: str, doh_url: str = "https://dns.alidns.com/resol
         return []
     sep = "&" if "?" in doh_url else "?"
     url = f"{doh_url}{sep}{urlencode({'name': base, 'type': 'A'})}"
-    req = Request(url, headers={"Accept": "application/dns-json", "User-Agent": "asset-graph/0.2"})
+    hdrs = {"Accept": "application/dns-json", "User-Agent": "asset-graph/0.2"}
     try:
-        with urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if proxy_url:
+            import httpx
+
+            with httpx.Client(proxy=proxy_url, timeout=max(timeout, 6.0)) as client:
+                r = client.get(url, headers=hdrs)
+                if r.status_code != 200:
+                    return []
+                data = r.json()
+        else:
+            req = Request(url, headers=hdrs)
+            with urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
     except Exception:
         return []
     if data.get("Status") == 3:  # NXDOMAIN
@@ -171,15 +191,27 @@ def resolve_host_ips_doh(host: str, doh_url: str = "https://dns.alidns.com/resol
 
 
 DEFAULT_DOH_URL = "https://dns.alidns.com/resolve"
+DEFAULT_PROXY_DOH_URL = "https://1.1.1.1/dns-query"
 
 
-def make_dns_resolver(doh_url: str | None = None, *, cache_ttl_sec: float = 120.0) -> Callable[[str], list[str]]:
-    """Return a resolver with TTL caching that transparently falls back to DoH on 198.18.0.0/15 Fake-IP."""
+def make_dns_resolver(
+    doh_url: str | None = None,
+    *,
+    cache_ttl_sec: float = 120.0,
+    proxy_url: str | None = None,
+) -> Callable[[str], list[str]]:
+    """Return a resolver with TTL caching that falls back to DoH on Fake-IP/poisoned DNS, or always uses DoH via proxy_url."""
     import threading
     import time
 
+    px = (proxy_url or "").strip() or None
     raw_doh = (doh_url or "").strip()
-    eff_doh = "" if raw_doh.lower() in ("off", "none", "disabled") else (raw_doh or DEFAULT_DOH_URL)
+    if raw_doh.lower() in ("off", "none", "disabled"):
+        eff_doh = ""
+    elif px and (not raw_doh or "alidns.com" in raw_doh):
+        eff_doh = DEFAULT_PROXY_DOH_URL
+    else:
+        eff_doh = raw_doh or DEFAULT_DOH_URL
     cache: dict[str, tuple[float, list[str]]] = {}
     lock = threading.Lock()
 
@@ -193,11 +225,14 @@ def make_dns_resolver(doh_url: str | None = None, *, cache_ttl_sec: float = 120.
             hit = cache.get(key)
             if hit and now < hit[0]:
                 return list(hit[1])
-        sys_ips = resolve_host_ips(host)
-        if sys_ips and any(is_fake_ip(ip) for ip in sys_ips):
-            res = resolve_host_ips_doh(host, doh_url=eff_doh) if eff_doh else []
+        if px and eff_doh:
+            res = resolve_host_ips_doh(host, doh_url=eff_doh, timeout=6.0, proxy_url=px)
         else:
-            res = sys_ips
+            sys_ips = resolve_host_ips(host)
+            if sys_ips and any(is_fake_ip(ip) for ip in sys_ips):
+                res = resolve_host_ips_doh(host, doh_url=eff_doh) if eff_doh else []
+            else:
+                res = sys_ips
         ttl = cache_ttl_sec if res else min(cache_ttl_sec, 30.0)
         with lock:
             if len(cache) > 2048:
@@ -457,6 +492,24 @@ def read_tcp_banner(ip: str, port: int, timeout: float = 1.5, max_bytes: int = 2
     }
 
 
+class _ProxiedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, proxy_host: str, proxy_port: int, sni_host: str, target_port: int, timeout: float, verify_tls: bool) -> None:
+        ctx = ssl.create_default_context()
+        if not verify_tls:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        super().__init__(proxy_host, proxy_port, timeout=timeout, context=ctx)
+        self._sni_host = sni_host
+        self._target_port = target_port
+        self.peer_der: bytes | None = None
+
+    def connect(self) -> None:
+        self.set_tunnel(self._sni_host, self._target_port)
+        super().connect()
+        if self.sock is not None:
+            self.peer_der = self.sock.getpeercert(binary_form=True)
+
+
 def fetch_http_pinned(
     url: str,
     *,
@@ -475,8 +528,15 @@ def fetch_http_pinned(
         return HttpResponseData(url=url, method=method, pinned_ip="", status=None, error_kind="invalid_url")
     scheme = (parts.scheme or "https").lower()
 
-    ips = resolve_host_ips(host, resolver=resolver)
-    if not ips:
+    raw_proxy = str((cfg.policy_json or {}).get("proxy_url") or "").strip()
+    proxy_parts = safe_urlsplit(raw_proxy) if raw_proxy else None
+    use_proxy = bool(proxy_parts and proxy_parts.scheme in ("http", "https") and proxy_parts.hostname and proxy_parts.port)
+    eff_resolver = resolver
+    if use_proxy and eff_resolver is None:
+        eff_resolver = make_dns_resolver(proxy_url=raw_proxy)
+
+    ips = resolve_host_ips(host, resolver=eff_resolver)
+    if not ips and not use_proxy:
         return HttpResponseData(url=url, method=method, pinned_ip="", status=None, error_kind="dns_failed")
 
     allowed_ip = ""
@@ -494,7 +554,7 @@ def fetch_http_pinned(
             allowed_ip = candidate
 
     try:
-        guard.check_and_acquire(method, url, service_key=service_key, resolved_ip=allowed_ip)
+        guard.check_and_acquire(method, url, service_key=service_key, resolved_ip=(allowed_ip or None))
     except GuardBlockedError as exc:
         return HttpResponseData(
             url=url,
@@ -513,8 +573,19 @@ def fetch_http_pinned(
     t0 = time.monotonic()
     conn: http.client.HTTPConnection | None = None
     tls_cert: TlsCertInfo | None = None
+    req_target = pq
     try:
-        if scheme == "https":
+        if use_proxy and proxy_parts is not None:
+            px_host = str(proxy_parts.hostname)
+            px_port = int(proxy_parts.port)
+            if scheme == "https":
+                conn = _ProxiedHTTPSConnection(
+                    px_host, px_port, eff_host_hdr, port, timeout=cfg.request_timeout_sec, verify_tls=cfg.verify_tls
+                )
+            else:
+                conn = http.client.HTTPConnection(px_host, px_port, timeout=cfg.request_timeout_sec)
+                req_target = f"{service_key}{pq}"
+        elif scheme == "https":
             conn = _PinnedHTTPSConnection(
                 allowed_ip, port, eff_host_hdr, timeout=cfg.request_timeout_sec, verify_tls=cfg.verify_tls
             )
@@ -545,11 +616,11 @@ def fetch_http_pinned(
 
         conn.request(
             method.upper(),
-            pq,
+            req_target,
             headers=req_headers,
         )
         resp = conn.getresponse()
-        if isinstance(conn, _PinnedHTTPSConnection) and conn.peer_der:
+        if isinstance(conn, (_PinnedHTTPSConnection, _ProxiedHTTPSConnection)) and conn.peer_der:
             tls_cert = parse_der_certificate(conn.peer_der)
 
         raw_headers = resp.getheaders()

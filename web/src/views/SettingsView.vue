@@ -27,6 +27,7 @@ const WEB_BASIC_PORTS = [80, 443, 8080, 8443]
 const portsText = ref('')
 const userAgentText = ref('')
 const dohUrlText = ref('')
+const proxyUrlText = ref('')
 const autoCliTools = ref(true)
 const autoFreeIntel = ref(true)
 const autoMultiMapping = ref(true)
@@ -68,6 +69,7 @@ async function loadAll() {
     syncPortsText()
     userAgentText.value = proj.value?.policy_json?.user_agent || ''
     dohUrlText.value = proj.value?.policy_json?.doh_url || ''
+    proxyUrlText.value = proj.value?.policy_json?.proxy_url || ''
     autoCliTools.value = proj.value?.policy_json?.auto_cli_tools !== false
     autoFreeIntel.value = proj.value?.policy_json?.auto_free_intel !== false
     autoMultiMapping.value = proj.value?.policy_json?.auto_multi_mapping !== false
@@ -132,6 +134,8 @@ async function saveProject() {
   else delete nextPolicy.user_agent
   if (dohUrlText.value.trim()) nextPolicy.doh_url = dohUrlText.value.trim()
   else delete nextPolicy.doh_url
+  if (proxyUrlText.value.trim()) nextPolicy.proxy_url = proxyUrlText.value.trim()
+  else delete nextPolicy.proxy_url
   nextPolicy.auto_cli_tools = autoCliTools.value
   nextPolicy.auto_free_intel = autoFreeIntel.value
   nextPolicy.auto_multi_mapping = autoMultiMapping.value
@@ -447,6 +451,12 @@ function isKeyPlugin(key: string) {
           </el-form-item>
           <el-form-item label="DoH 解析地址（可选）">
             <el-input v-model="dohUrlText" placeholder="默认遇 198.18.* Fake-IP 时自动切 https://dns.alidns.com/resolve" />
+          </el-form-item>
+          <el-form-item label="HTTP 代理（可选）">
+            <div style="width:100%">
+              <el-input v-model="proxyUrlText" placeholder="留空直连；海外项目可填如 http://192.168.8.1:7897（自动切远程 DoH）" />
+              <div style="margin-top:4px;font-size:12px;color:#64748b">仅影响当前项目的主动探测/JS 抓取/SourceMap 盲探，国内项目留空保持直连</div>
+            </div>
           </el-form-item>
           <el-form-item label="自动联动 Go 工具链">
             <el-switch v-model="autoCliTools" />

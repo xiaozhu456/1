@@ -1013,6 +1013,19 @@ class AssetGraphRunner:
             props_patch["favicon_mmh3"] = fav_mmh3
             props_patch["favicon_sha256"] = fav_sha
 
+        # Preserve last known live state on single transient network failure (demote only after >=2 consecutive failures)
+        existing_svc = self.store.get_node_by_key(project, NodeKind.SERVICE, svc_key)
+        prev_tier = str((existing_svc or {}).get("liveness_tier") or "")
+        prev_fails = int((existing_svc or {}).get("consecutive_failures") or 0)
+        is_transient_fail = root_resp.error_kind in ("timeout", "reset", "tls_error", "dns_failed") and cls["liveness_tier"] in (LivenessTier.UNREACHABLE, LivenessTier.HTTP_ERR_OR_BLANK) and not cls.get("http_status")
+        if is_transient_fail and prev_tier in (LivenessTier.BIZ_ALIVE.value, LivenessTier.AUTH_GATED.value) and prev_fails < 1:
+            self.store.upsert_node(
+                project, NodeKind.SERVICE, svc_key,
+                props_patch={"last_transient_error": root_resp.error_kind},
+            )
+            self.store.record_probe_health(svc_id, run_id, project, reachable=False)
+            return
+
         self.store.upsert_node(
             project, NodeKind.SERVICE, svc_key,
             scope_status=ScopeStatus.IN_SCOPE,

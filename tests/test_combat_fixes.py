@@ -242,6 +242,25 @@ class TestCombatFixes(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_fake_ip_detects_poisoned_and_reserved_and_js_clues_routes_field(self) -> None:
+        from asset_graph.extract import JsClues
+        from asset_graph.probe import is_fake_ip, make_dns_resolver
+
+        self.assertTrue(is_fake_ip("198.18.0.1"))
+        self.assertTrue(is_fake_ip("249.129.46.48"))
+        self.assertTrue(is_fake_ip("2001::1"))
+        self.assertFalse(is_fake_ip("172.66.132.11"))
+        self.assertFalse(is_fake_ip("104.21.61.30"))
+        self.assertIn("routes", JsClues.__dataclass_fields__)
+        self.assertNotIn("route_paths", JsClues.__dataclass_fields__)
+
+        with patch("asset_graph.probe.resolve_host_ips_doh", return_value=["172.66.132.11"]) as mock_doh:
+            r = make_dns_resolver(proxy_url="http://192.168.8.1:7897")
+            self.assertEqual(r("www.cyberghostvpn.com"), ["172.66.132.11"])
+            mock_doh.assert_called_once()
+            self.assertEqual(mock_doh.call_args.kwargs["doh_url"], "https://1.1.1.1/dns-query")
+            self.assertEqual(mock_doh.call_args.kwargs["proxy_url"], "http://192.168.8.1:7897")
+
 
 if __name__ == "__main__":
     unittest.main()
