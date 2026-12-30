@@ -27,13 +27,12 @@ from asset_graph.plugins.cli_scanners import _is_forbidden_ip
 from asset_graph.plugins.mapping import _request_with_backoff
 from asset_graph.plugins.notify import _is_forbidden_ip_obj
 from asset_graph.probe import classify_service, parse_http_banner
-from asset_graph.rules import SignatureRuleEngine
+from asset_graph.rules import DEFAULT_RULES_PATH, SignatureRuleEngine
 
 
 class TestCombatFixes(unittest.TestCase):
     def _default_rules(self) -> SignatureRuleEngine:
-        rules_path = Path(__file__).resolve().parent.parent / "asset_graph" / "rules" / "signatures.yaml"
-        return SignatureRuleEngine.load_file(rules_path)
+        return SignatureRuleEngine.load_file(DEFAULT_RULES_PATH)
 
     def test_redact_secrets_url_query_params(self) -> None:
         msg = (
