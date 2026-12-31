@@ -103,7 +103,7 @@ class TestSystemicReliability(unittest.TestCase):
         fake_store.get_node_by_key.return_value = {"id": "s1", "canonical_key": "https://api.example.com", "props": {}}
         fake_resp = HttpResponseData(url="https://api.example.com/env-config.js?v=1", method="GET", pinned_ip="93.184.216.34", status=200, headers={}, body=b"window.cfg={};", content_type="application/javascript", error_kind="ok")
         with patch.object(deep_mod, "get_store", return_value=fake_store), \
-             patch("asset_graph.probe.fetch_http_pinned", return_value=fake_resp) as mock_fetch, \
+             patch("asset_graph.probe.fetch_http_pinned", return_value=fake_resp, autospec=True) as mock_fetch, \
              patch("asset_graph.plugins.cli_scanners.detect_cli_tools", return_value={}):
             res = deep_mod.js_enrich_task.run("r1", "p1", max_js=10)
         self.assertEqual(res["retried_high_value"], 1)

@@ -523,6 +523,7 @@ def fetch_http_pinned(
     host_override: str | None = None,
     extra_headers: dict[str, str] | None = None,
     resolver: Callable[[str], list[str]] | None = None,
+    timeout: float | None = None,
 ) -> HttpResponseData:
     cfg: ScopeConfig = guard.config
     service_key, host, port, pq = normalize_service_url(url)
@@ -573,6 +574,7 @@ def fetch_http_pinned(
     host_header = eff_host_hdr if default_port else f"{eff_host_hdr}:{port}"
     byte_cap = max_bytes if max_bytes is not None else cfg.max_html_bytes
 
+    eff_timeout = float(timeout) if (timeout is not None and timeout > 0) else cfg.request_timeout_sec
     t0 = time.monotonic()
     conn: http.client.HTTPConnection | None = None
     tls_cert: TlsCertInfo | None = None
@@ -583,17 +585,17 @@ def fetch_http_pinned(
             px_port = int(proxy_parts.port)
             if scheme == "https":
                 conn = _ProxiedHTTPSConnection(
-                    px_host, px_port, eff_host_hdr, port, timeout=cfg.request_timeout_sec, verify_tls=cfg.verify_tls
+                    px_host, px_port, eff_host_hdr, port, timeout=eff_timeout, verify_tls=cfg.verify_tls
                 )
             else:
-                conn = http.client.HTTPConnection(px_host, px_port, timeout=cfg.request_timeout_sec)
+                conn = http.client.HTTPConnection(px_host, px_port, timeout=eff_timeout)
                 req_target = f"{service_key}{pq}"
         elif scheme == "https":
             conn = _PinnedHTTPSConnection(
-                allowed_ip, port, eff_host_hdr, timeout=cfg.request_timeout_sec, verify_tls=cfg.verify_tls
+                allowed_ip, port, eff_host_hdr, timeout=eff_timeout, verify_tls=cfg.verify_tls
             )
         else:
-            conn = _PinnedHTTPConnection(allowed_ip, port, timeout=cfg.request_timeout_sec)
+            conn = _PinnedHTTPConnection(allowed_ip, port, timeout=eff_timeout)
 
         req_headers: dict[str, str] = {
             "Host": host_header,
