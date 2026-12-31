@@ -45,10 +45,12 @@ def passive_expand_task(project_id: str, domain: str, plugin_key: str = "ct_crts
     if not store.consume_source_quota(plugin_key, 1):
         return {"skipped": True, "reason": "quota_exceeded"}
 
+    from ..http_egress import resolve_intel_proxy
+
     added = 0
     new_in_scope: list[str] = []
     effective_plugin = plugin_key
-    proxy_url = str((proj.get("policy_json") or {}).get("proxy_url") or "").strip() or None
+    proxy_url = resolve_intel_proxy(proj)
     if plugin_key == "ct_crtsh":
         try:
             hits = query_ct_crtsh(domain, proxy_url=proxy_url) if proxy_url else query_ct_crtsh(domain)
@@ -130,8 +132,10 @@ def free_intel_task(
         store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary="project not found")
         return {"error": "project_not_found"}
 
+    from ..http_egress import resolve_intel_proxy
+
     guard = AssetScopeGuard(_scope_from_project(proj))
-    proxy_url = str((proj.get("policy_json") or {}).get("proxy_url") or "").strip() or None
+    proxy_url = resolve_intel_proxy(proj)
     src = source.strip().lower()
     store.update_scan_run(run_id, status=ScanStatus.RUNNING, started_at=datetime.now(timezone.utc).isoformat(), stats={"source": src})
     added = 0
@@ -325,8 +329,7 @@ def free_intel_task(
             for idx, base in enumerate(roots):
                 if idx > 0:
                     time.sleep(0.5)
-                _px = str((proj.get("policy_json") or {}).get("proxy_url") or "").strip() or None
-                hits = query_urlscan_search(base, api_key=api_key, size=100, proxy_url=_px)
+                hits = query_urlscan_search(base, api_key=api_key, size=100, proxy_url=proxy_url)
                 total_hits += len(hits)
                 for h in hits:
                     dom = normalize_domain(h.get("domain") or "")

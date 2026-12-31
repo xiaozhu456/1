@@ -246,6 +246,8 @@ def console_harvest_task(run_id: str, project_id: str, max_services: int = 15) -
     total_items = 0
     auth_blocked_total = 0
     not_found_total = 0
+    error_count = 0
+    last_error = ""
     ingested_totals = {"clues": 0, "domains": 0, "ips": 0, "services": 0, "endpoints": 0}
     for n in cands[: max(1, min(int(max_services), 30))]:
         pr = n.get("props") or {}
@@ -261,7 +263,15 @@ def console_harvest_task(run_id: str, project_id: str, max_services: int = 15) -
         ):
             if kw in blob_low and kw not in techs:
                 techs.append(kw)
-        res = harvest_console_inventory(n["canonical_key"], techs, guard=guard, resolver=resolver)
+        try:
+            res = harvest_console_inventory(n["canonical_key"], techs, guard=guard, resolver=resolver)
+        except Exception as exc:
+            error_count += 1
+            last_error = redact_secrets(f"{type(exc).__name__}: {exc}")[:160]
+            continue
+        if res.get("errors"):
+            error_count += len(res.get("errors") or [])
+            last_error = redact_secrets(str((res.get("errors") or [""])[0]))[:160]
         auth_blocked_total += int(res.get("auth_blocked") or 0)
         not_found_total += int(res.get("not_found") or 0)
         if res.get("total_items", 0) > 0:
@@ -278,6 +288,8 @@ def console_harvest_task(run_id: str, project_id: str, max_services: int = 15) -
         "harvested": harvested,
         "auth_blocked": auth_blocked_total,
         "not_found": not_found_total,
+        "error_count": error_count,
+        "last_error": last_error,
         "total_items": total_items,
         "ingested": ingested_totals,
     }
@@ -324,17 +336,54 @@ def js_enrich_task(run_id: str, project_id: str, max_js: int = 120) -> dict[str,
         shost = (urlsplit(sn["canonical_key"]).hostname or "").lower()
         svc_index[sn["canonical_key"]] = (is_alive, prio, shost)
 
+    _HIGH_VALUE_JS_NAMES = ("env-config", "config.js", "runtime", "app-config", "settings.js")
+
+    def _is_high_value_js(u: str) -> bool:
+        lp = (urlsplit(u).path or "").lower()
+        return any(mk in lp for mk in _HIGH_VALUE_JS_NAMES)
+
+    def _retry_due(pr: dict[str, Any], u: str, now_dt: datetime) -> bool:
+        err_kind = str(pr.get("js_fetch_error") or "").strip().lower()
+        if not err_kind:
+            return not bool(pr.get("js_enrich_tried_at"))
+        attempts = int(pr.get("js_fetch_attempts") or 1)
+        hv = _is_high_value_js(u)
+        max_attempts = 3 if hv else 2
+        if attempts >= max_attempts:
+            return False
+        if err_kind not in ("timeout", "dns_failed", "circuit_open", "budget_exceeded", "tls_error"):
+            return False
+        next_raw = str(pr.get("js_next_retry_at") or "").strip()
+        if not next_raw:
+            # Legacy rows written before tiered retries: allow high-value retry immediately, cooldown others.
+            return hv
+        try:
+            due_dt = datetime.fromisoformat(next_raw.replace("Z", "+00:00"))
+            return now_dt >= due_dt
+        except ValueError:
+            return hv
+
     skipped_oos = 0
     skipped_3p = 0
+    skipped_permanent = 0
+    deferred_cooldown = 0
+    now_dt = datetime.now(timezone.utc)
     raw_js_nodes = store.list_nodes(project_id, NodeKind.JS_ASSET)
-    scored_js: list[tuple[tuple[int, int, int, int, str], dict[str, Any]]] = []
+    scored_js: list[tuple[tuple[int, int, int, int, int, str], dict[str, Any]]] = []
     for n in raw_js_nodes:
         if not n.get("in_scope"):
             continue
         pr = n.get("props") or {}
-        if pr.get("http_status") or pr.get("js_enrich_tried_at"):
-            continue
         url = n["canonical_key"]
+        if pr.get("http_status"):
+            skipped_permanent += 1
+            continue
+        if pr.get("js_enrich_tried_at") and not _retry_due(pr, url, now_dt):
+            if str(pr.get("js_fetch_error") or "") in ("timeout", "dns_failed", "circuit_open"):
+                deferred_cooldown += 1
+            else:
+                skipped_permanent += 1
+            continue
         jhost = (urlsplit(url).hostname or "").lower()
         if any(jhost == mk or jhost.endswith(f".{mk}") for mk in _THIRD_PARTY_JS_MARKERS):
             skipped_3p += 1
@@ -349,7 +398,9 @@ def js_enrich_task(run_id: str, project_id: str, max_js: int = 120) -> dict[str,
         same_origin = bool(p_host and jhost == p_host)
         low_path = (urlsplit(url).path or "").lower()
         is_app_bundle = any(hk in low_path for hk in _APP_BUNDLE_HINTS)
+        hv_flag = 0 if _is_high_value_js(url) else 1
         sort_key = (
+            hv_flag,
             0 if p_alive else 1,
             -p_prio,
             0 if same_origin else 1,
@@ -362,6 +413,7 @@ def js_enrich_task(run_id: str, project_id: str, max_js: int = 120) -> dict[str,
 
     fetched = 0
     fetch_errors = 0
+    retried_high_value = 0
     ep_added = 0
     secrets_found = 0
     sm_detected = 0
@@ -371,17 +423,39 @@ def js_enrich_task(run_id: str, project_id: str, max_js: int = 120) -> dict[str,
     last_extract_error = ""
     new_env_domains: list[str] = []
     _SMAP_RE = re.compile(r"//[#@]\s*sourceMappingURL=([^\s\"'<>]{1,200})", re.IGNORECASE)
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = now_dt.isoformat()
     batch_limit = max(1, min(int(max_js), 250))
+
+    from datetime import timedelta as _td
 
     for jn in all_js[:batch_limit]:
         url = jn["canonical_key"]
-        resp = fetch_http_pinned(url, guard=guard, max_bytes=2 * 1024 * 1024, skip_binary=False, resolver=resolver)
+        prev_pr = jn.get("props") or {}
+        is_hv = _is_high_value_js(url)
+        prev_attempts = int(prev_pr.get("js_fetch_attempts") or 0)
+        if prev_attempts > 0 and is_hv:
+            retried_high_value += 1
+        req_timeout = 18.0 if is_hv else 10.0
+        resp = fetch_http_pinned(
+            url,
+            guard=guard,
+            max_bytes=2 * 1024 * 1024,
+            timeout=req_timeout,
+            skip_binary=False,
+            resolver=resolver,
+        )
         if resp.error_kind != "ok" or resp.status is None:
             fetch_errors += 1
+            cur_attempts = prev_attempts + 1
+            cooldown = _td(minutes=10) if is_hv else _td(hours=6)
             store.upsert_node(
                 project_id, NodeKind.JS_ASSET, url,
-                props_patch={"js_enrich_tried_at": now_iso, "js_fetch_error": str(resp.error_kind or "error")},
+                props_patch={
+                    "js_enrich_tried_at": now_iso,
+                    "js_fetch_error": str(resp.error_kind or "error"),
+                    "js_fetch_attempts": cur_attempts,
+                    "js_next_retry_at": (now_dt + cooldown).isoformat(),
+                },
             )
             continue
         fetched += 1
@@ -390,6 +464,9 @@ def js_enrich_task(run_id: str, project_id: str, max_js: int = 120) -> dict[str,
             "body_len": len(resp.body),
             "content_type": resp.content_type,
             "js_enrich_tried_at": now_iso,
+            "js_fetch_error": "",
+            "js_fetch_attempts": prev_attempts + 1,
+            "js_next_retry_at": "",
         }
         if resp.status == 200 and resp.body:
             old_sha = str((jn.get("props") or {}).get("sha256") or "")
@@ -531,6 +608,9 @@ def js_enrich_task(run_id: str, project_id: str, max_js: int = 120) -> dict[str,
         "remaining_unprobed": remaining_unprobed,
         "skipped_third_party": skipped_3p,
         "skipped_out_of_scope": skipped_oos,
+        "skipped_permanent": skipped_permanent,
+        "deferred_cooldown": deferred_cooldown,
+        "retried_high_value": retried_high_value,
         "fetched": fetched,
         "fetch_errors": fetch_errors,
         "ep_added": ep_added,

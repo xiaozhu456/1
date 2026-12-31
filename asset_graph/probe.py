@@ -231,9 +231,12 @@ def make_dns_resolver(
             sys_ips = resolve_host_ips(host)
             if sys_ips and any(is_fake_ip(ip) for ip in sys_ips):
                 res = resolve_host_ips_doh(host, doh_url=eff_doh) if eff_doh else []
+            elif not sys_ips and eff_doh:
+                # System DNS failed (e.g. Errno -3 temp failure); fall back to DoH.
+                res = resolve_host_ips_doh(host, doh_url=eff_doh, timeout=5.0)
             else:
                 res = sys_ips
-        ttl = cache_ttl_sec if res else min(cache_ttl_sec, 30.0)
+        ttl = cache_ttl_sec if res else min(cache_ttl_sec, 15.0)
         with lock:
             if len(cache) > 2048:
                 cache.clear()

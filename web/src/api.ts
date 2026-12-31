@@ -78,6 +78,7 @@ export const api = {
   overlaps: () => http.get('/overlaps').then((r) => r.data),
 
   getScanStatus: (pid: string) => http.get(`/projects/${pid}/scan-status`).then((r) => r.data),
+  getHealthDiagnostics: (pid: string) => http.get(`/projects/${pid}/health-diagnostics`).then((r) => r.data),
   listRuns: (pid: string) => http.get(`/projects/${pid}/runs`).then((r) => r.data),
   triggerRun: (pid: string, payload: any) => http.post(`/projects/${pid}/runs`, payload).then((r) => r.data),
   getRun: (rid: string) => http.get(`/runs/${rid}`).then((r) => r.data),

@@ -118,6 +118,88 @@ def project_scan_status(pid: str, _user: dict[str, Any] = Depends(require_admin)
     }
 
 
+@router.get("/api/v1/projects/{pid}/health-diagnostics")
+def project_health_diagnostics(pid: str, _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    """Summarize per-source run health and active blindspots (DNS/JS retry/Tarpit/proxy/stale runs)."""
+    from datetime import datetime, timezone
+
+    from ...http_egress import resolve_intel_proxy
+
+    store = get_store()
+    proj = store.get_project(pid)
+    if not proj:
+        raise HTTPException(status_code=404, detail="project not found")
+
+    runs = store.list_scan_runs(pid, limit=40)
+    src_stats: dict[str, dict[str, Any]] = {}
+    stale_running = 0
+    now_dt = datetime.now(timezone.utc)
+    for r in runs:
+        st = r.get("stats") or {}
+        key = str(st.get("tool") or st.get("source") or ("multi_mapping" if st.get("intent_type") else "main_scan"))
+        bucket = src_stats.setdefault(key, {"source": key, "runs": 0, "ok": 0, "failed": 0, "partial": 0, "last_error": ""})
+        bucket["runs"] += 1
+        status = str(r.get("status") or "")
+        if status == "completed":
+            bucket["ok"] += 1
+        elif status == "partial_failed":
+            bucket["partial"] += 1
+        elif status == "failed":
+            bucket["failed"] += 1
+        elif status == "running":
+            ts_raw = str(r.get("started_at") or r.get("created_at") or "").strip()
+            if ts_raw:
+                try:
+                    dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+                    if (now_dt - dt).total_seconds() > 900:
+                        stale_running += 1
+                except ValueError:
+                    pass
+        if r.get("error_summary") and not bucket["last_error"]:
+            bucket["last_error"] = str(r.get("error_summary"))[:180]
+
+    js_dns_failed = 0
+    js_circuit_open = 0
+    hv_js_pending_retry = 0
+    _hv_names = ("env-config", "config.js", "runtime", "app-config", "settings.js")
+    for jn in store.list_nodes(pid, NodeKind.JS_ASSET):
+        pr = jn.get("props") or {}
+        fe = str(pr.get("js_fetch_error") or "")
+        if fe == "dns_failed":
+            js_dns_failed += 1
+        elif fe == "circuit_open":
+            js_circuit_open += 1
+        if fe and not pr.get("http_status") and any(m in jn["canonical_key"].lower() for m in _hv_names):
+            if int(pr.get("js_fetch_attempts") or 1) < 3:
+                hv_js_pending_retry += 1
+
+    tarpit_hosts: dict[str, int] = {}
+    for sn in store.list_nodes(pid, NodeKind.SERVICE):
+        pr = sn.get("props") or {}
+        if pr.get("tarpit_suspected"):
+            h = str(pr.get("host") or sn["canonical_key"]).lower()
+            tarpit_hosts[h] = tarpit_hosts.get(h, 0) + 1
+    top_tarpit = [
+        {"host": h, "folded_services": c}
+        for h, c in sorted(tarpit_hosts.items(), key=lambda x: -x[1])[:10]
+    ]
+
+    intel_px = resolve_intel_proxy(proj)
+    return {
+        "project_id": pid,
+        "source_health": sorted(src_stats.values(), key=lambda x: (-x["failed"], -x["partial"], x["source"])),
+        "blindspots": {
+            "js_dns_failed_count": js_dns_failed,
+            "js_circuit_open_count": js_circuit_open,
+            "high_value_js_pending_retry": hv_js_pending_retry,
+            "tarpit_suspected_host_count": len(tarpit_hosts),
+            "tarpit_suspected_hosts": top_tarpit,
+            "intel_proxy_configured": bool(intel_px),
+            "stale_running_runs": stale_running,
+        },
+    }
+
+
 @router.get("/api/v1/projects/{pid}/runs")
 def list_runs(pid: str, _user: dict[str, Any] = Depends(require_admin)) -> list[dict[str, Any]]:
     return get_store().list_scan_runs(pid)

@@ -10,64 +10,23 @@ from typing import Any
 import httpx
 
 from ..guardrail import redact_secrets
+from ..http_egress import is_fatal_net_error, make_egress_client, request_with_backoff
 from ..models import normalize_domain, normalize_ip, normalize_service_url
 
 MAPPING_PLUGINS = ("mapping_fofa", "mapping_hunter", "mapping_quake", "mapping_shodan")
 
 
 def _is_non_retryable_connect_error(exc: Exception) -> bool:
-    msg = str(exc).lower()
-    return any(tok in msg for tok in (
-        "errno -9",
-        "address family for hostname not supported",
-        "errno 101",
-        "network is unreachable",
-        "name or service not known",
-    ))
+    return is_fatal_net_error(exc)
 
 
 def _request_with_backoff(client: httpx.Client, method: str, url: str, **kwargs: Any) -> httpx.Response:
-    """Execute HTTP request with bounded retry backoff on 429/502/503/504 and transient DNS/connect errors."""
-    delays = (2.0, 5.0, 10.0)
-    last_resp: httpx.Response | None = None
-    last_exc: Exception | None = None
-    verb = method.upper()
-    for attempt in range(len(delays) + 1):
-        try:
-            if verb == "GET":
-                resp = client.get(url, **kwargs)
-            elif verb == "POST":
-                resp = client.post(url, **kwargs)
-            else:
-                resp = client.request(verb, url, **kwargs)
-        except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
-            last_exc = exc
-            if _is_non_retryable_connect_error(exc) or attempt >= len(delays):
-                raise RuntimeError(redact_secrets(f"{type(exc).__name__}: {exc}")) from exc
-            time.sleep(delays[attempt])
-            continue
-        last_resp = resp
-        if resp.status_code not in (429, 502, 503, 504) or attempt >= len(delays):
-            return resp
-        retry_after = resp.headers.get("Retry-After", "").strip()
-        wait_s = delays[attempt]
-        if retry_after.isdigit():
-            wait_s = max(1.0, min(float(retry_after), 15.0))
-        time.sleep(wait_s)
-    if last_resp is not None:
-        return last_resp
-    assert last_exc is not None
-    raise RuntimeError(redact_secrets(f"{type(last_exc).__name__}: {last_exc}")) from last_exc
-
+    return request_with_backoff(client, method, url, **kwargs)
 
 
 def _ipv4_client(timeout: float, *, proxy_url: str | None = None) -> httpx.Client:
     """Create an httpx.Client using `proxy_url` when set, otherwise IPv4-bound direct transport."""
-    px = (proxy_url or "").strip() or None
-    if px:
-        return httpx.Client(proxy=px, timeout=timeout, follow_redirects=False)
-    transport = httpx.HTTPTransport(local_address="0.0.0.0", retries=1)
-    return httpx.Client(transport=transport, timeout=timeout, follow_redirects=False)
+    return make_egress_client(timeout, proxy_url=proxy_url, follow_redirects=False)
 
 
 def _esc(val: str) -> str:

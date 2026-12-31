@@ -16,6 +16,7 @@ const emit = defineEmits<{ (e: 'go-settings'): void }>()
 
 const runs = ref<any[]>([])
 const scanStatus = ref<any>(null)
+const healthDiag = ref<any>(null)
 let statusPollTimer: number | null = null
 const importFmt = ref('auto')
 const importText = ref('')
@@ -133,6 +134,8 @@ function runSummary(row: any): string {
   } else if (st.source === 'console_harvest') {
     if (st.harvested !== undefined) parts.push(`抽取 ${st.harvested}/${st.scanned || 0}`)
     if (st.total_items !== undefined) parts.push(`清单 ${st.total_items}`)
+    if (st.auth_blocked) parts.push(`鉴权拦截 ${st.auth_blocked}`)
+    if (st.error_count) parts.push(`异常 ${st.error_count}`)
   } else if (st.source === 'ai_triage') {
     if (st.analyzed !== undefined) parts.push(`分析 ${st.analyzed} 条`)
     if (st.modes && typeof st.modes === 'object') {
@@ -154,6 +157,7 @@ function runSummary(row: any): string {
     if (st.fetched !== undefined) parts.push(`抓取 ${st.fetched}/${st.candidates || 0}`)
     if (st.ep_added !== undefined) parts.push(`端点 +${st.ep_added}`)
     if (st.intel_merged !== undefined) parts.push(`配置 +${st.intel_merged}`)
+    if (st.retried_high_value) parts.push(`高优重试 ${st.retried_high_value}`)
     if (st.bundles_changed) parts.push(`变更 ${st.bundles_changed}`)
   } else if (st.source === 'sourcemap_harvest') {
     if (st.found_maps !== undefined) parts.push(`命中 ${st.found_maps}`)
@@ -166,6 +170,8 @@ function runSummary(row: any): string {
     if (st.hits !== undefined) parts.push(`命中 ${st.hits}`)
     if (st.enriched_ips !== undefined) parts.push(`丰富 ${st.enriched_ips}/${st.queried_ips || 0} IP`)
     if (st.added !== undefined) parts.push(`新增 ${st.added}`)
+    if (st.skipped_storage_hosts) parts.push(`跳过桶 ${st.skipped_storage_hosts}`)
+    if (st.skipped_tarpit_targets) parts.push(`跳过Tarpit ${st.skipped_tarpit_targets}`)
     if (st.hist_edges !== undefined) parts.push(`历史边 ${st.hist_edges}`)
   } else {
     if (st.processed_frontier !== undefined) parts.push(`探测 ${st.processed_frontier}`)
@@ -187,13 +193,15 @@ function fmtTime(val: string | null | undefined): string {
 
 async function refresh() {
   if (!props.projectId) return
-  const [st, r, t, dk] = await Promise.all([
+  const [st, hd, r, t, dk] = await Promise.all([
     api.getScanStatus(props.projectId).catch(() => null),
+    api.getHealthDiagnostics(props.projectId).catch(() => null),
     api.listRuns(props.projectId),
     api.listTools().catch(() => ({})),
     api.getDorks(props.projectId, dorkDomain.value.trim() || undefined).catch(() => ({ domains: [], items: [] })),
   ])
   scanStatus.value = st
+  healthDiag.value = hd
   ensureStatusPoll(Boolean(st && !st.is_idle))
   runs.value = r
   cliTools.value = t
@@ -811,6 +819,40 @@ onBeforeUnmount(() => {
       <div class="card-head">
         <div class="card-title">扫描批次历史</div>
         <el-button size="small" @click="refresh">刷新</el-button>
+      </div>
+      <div
+        v-if="healthDiag"
+        style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;margin-bottom:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px"
+      >
+        <strong style="color:#334155">健康与盲点：</strong>
+        <el-tag size="small" :type="healthDiag.blindspots?.intel_proxy_configured ? 'success' : 'warning'">
+          情报源代理：{{ healthDiag.blindspots?.intel_proxy_configured ? '已配置' : '直连（海外源可能丢包）' }}
+        </el-tag>
+        <el-tag v-if="healthDiag.blindspots?.js_dns_failed_count" size="small" type="danger">
+          JS DNS 失败 {{ healthDiag.blindspots.js_dns_failed_count }}
+        </el-tag>
+        <el-tag v-if="healthDiag.blindspots?.js_circuit_open_count" size="small" type="warning">
+          JS 熔断 {{ healthDiag.blindspots.js_circuit_open_count }}
+        </el-tag>
+        <el-tag v-if="healthDiag.blindspots?.high_value_js_pending_retry" size="small" type="warning">
+          高优 JS 待重抓 {{ healthDiag.blindspots.high_value_js_pending_retry }}
+        </el-tag>
+        <el-tag v-if="healthDiag.blindspots?.tarpit_suspected_host_count" size="small" type="info">
+          Tarpit 折叠宿主 {{ healthDiag.blindspots.tarpit_suspected_host_count }}
+        </el-tag>
+        <el-tag v-if="healthDiag.blindspots?.stale_running_runs" size="small" type="danger">
+          疑卡住任务 {{ healthDiag.blindspots.stale_running_runs }}
+        </el-tag>
+        <el-tag
+          v-for="sh in (healthDiag.source_health || []).filter((x: any) => x.failed > 0)"
+          :key="sh.source"
+          size="small"
+          type="danger"
+          effect="plain"
+          :title="sh.last_error || ''"
+        >
+          {{ sh.source }} 失败 {{ sh.failed }}/{{ sh.runs }}
+        </el-tag>
       </div>
       <el-table :data="runs" size="small" stripe>
         <el-table-column label="批次编号" width="120" class-name="mono">

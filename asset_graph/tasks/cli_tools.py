@@ -84,15 +84,54 @@ def cli_tool_task(
                 run_scan_task.delay(queued_run_id, project_id, "incremental")
             stats = {"tool": "subfinder", "domain": base, "hits": len(res["hits"]), "added": added, "queued_run_id": queued_run_id, "queued_domains": len(new_in_scope) if queued_run_id else 0}
         elif tool == "naabu":
+            _STORAGE_HOST_MARKERS = (
+                ".ufile.", ".oss-", ".cos.", ".s3.", ".obs.", ".r2.", ".blob.core.windows.net", ".storage.googleapis.com",
+            )
+
+            def _is_object_storage_host(host_str: str) -> bool:
+                hl = f".{(host_str or '').strip().lower()}."
+                return any(mk in hl for mk in _STORAGE_HOST_MARKERS)
+
+            existing_svcs = store.list_nodes(project_id, NodeKind.SERVICE)
+            hist_ports_by_host: dict[str, set[int]] = {}
+            known_tarpit_hosts: set[str] = set()
+            for sn in existing_svcs:
+                sp = sn.get("props") or {}
+                sh = str(sp.get("host") or "").strip().lower()
+                pt = int(sp.get("port") or 0)
+                if sh:
+                    if sp.get("tarpit_suspected"):
+                        known_tarpit_hosts.add(sh)
+                    if pt and pt not in (80, 443):
+                        hist_ports_by_host.setdefault(sh, set()).add(pt)
+            for sh, pset in hist_ports_by_host.items():
+                if len(pset) >= 25:
+                    known_tarpit_hosts.add(sh)
+
             known_cdn_ips = {
                 n["canonical_key"]
                 for n in store.list_nodes(project_id, NodeKind.IP)
-                if (n.get("props") or {}).get("cdn_waf_vendor")
+                if (n.get("props") or {}).get("cdn_waf_vendor") or (n.get("props") or {}).get("tarpit_suspected")
             }
+            skipped_storage_hosts = 0
+            skipped_tarpit_targets = 0
             if target.strip():
                 raw_targets = [x.strip() for x in target.replace(",", "\n").splitlines() if x.strip()]
             else:
-                dom_nodes = [n["canonical_key"] for n in store.list_nodes(project_id, NodeKind.DOMAIN) if n.get("in_scope")][:60]
+                dom_nodes: list[str] = []
+                for n in store.list_nodes(project_id, NodeKind.DOMAIN):
+                    if not n.get("in_scope"):
+                        continue
+                    dk = n["canonical_key"]
+                    if _is_object_storage_host(dk):
+                        skipped_storage_hosts += 1
+                        continue
+                    if dk.lower() in known_tarpit_hosts:
+                        skipped_tarpit_targets += 1
+                        continue
+                    dom_nodes.append(dk)
+                    if len(dom_nodes) >= 60:
+                        break
                 non_cdn_ip_nodes = [
                     n["canonical_key"] for n in store.list_nodes(project_id, NodeKind.IP)
                     if n.get("in_scope") and n["canonical_key"] not in known_cdn_ips
@@ -108,7 +147,7 @@ def cli_tool_task(
                 skip_cdn_ips=bool(opts.get("skip_cdn_ips", True)),
                 extra_cdn_ips=known_cdn_ips,
             )
-            # Tarpit / WAF all-ports circuit breaker: avoid flooding nodes with 100s of fake open ports per host
+            # Cross-batch Tarpit / WAF all-ports circuit breaker: merge with historical DB ports per host
             _PRIORITY_WEB_PORTS = {80, 443, 8000, 8080, 8081, 8088, 8443, 8888, 9000, 9090, 9200, 9443, 3000, 5000, 5601, 15672, 22, 3306, 6379, 27017}
             hits_by_host: dict[str, list[dict[str, Any]]] = {}
             for h in res["hits"]:
@@ -116,8 +155,10 @@ def cli_tool_task(
             tarpit_hosts: list[str] = []
             filtered_hits: list[dict[str, Any]] = []
             for hname, hlist in hits_by_host.items():
-                non_std = [x for x in hlist if int(x.get("port") or 0) not in (80, 443)]
-                if len(non_std) > 25:
+                hlow = hname.strip().lower()
+                cur_non_std = {int(x.get("port") or 0) for x in hlist if int(x.get("port") or 0) not in (0, 80, 443)}
+                total_non_std = len(cur_non_std | hist_ports_by_host.get(hlow, set()))
+                if hlow in known_tarpit_hosts or total_non_std >= 25:
                     tarpit_hosts.append(hname)
                     kept = [x for x in hlist if int(x.get("port") or 0) in _PRIORITY_WEB_PORTS]
                     kept.sort(key=lambda x: int(x.get("port") or 0))
@@ -158,7 +199,20 @@ def cli_tool_task(
                 if detect_cli_tools().get("fingerprintx", {}).get("available") and get_redis().set(f"ag:autofpx:{project_id}", "1", nx=True, ex=1800):
                     fpx_run_id = store.create_scan_run(project_id, mode="incremental", trigger_type="manual")
                     cli_tool_task.delay(fpx_run_id, project_id, "fingerprintx", ",".join(fpx_targets), {"udp": False, "timeout": 90, "from_auto_cli": True}, False)
-            stats = {"tool": "naabu", "ports": ports, "scanned_ips": res.get("scanned_ips", 0), "skipped_cdn_ips": res.get("skipped_cdn_ips", []), "raw_hits": len(res["hits"]), "hits": len(filtered_hits), "tarpit_hosts": tarpit_hosts, "added": added, "queued_run_id": queued_run_id, "chained_fingerprintx_run_id": fpx_run_id}
+            stats = {
+                "tool": "naabu",
+                "ports": ports,
+                "scanned_ips": res.get("scanned_ips", 0),
+                "skipped_cdn_ips": res.get("skipped_cdn_ips", []),
+                "skipped_storage_hosts": skipped_storage_hosts,
+                "skipped_tarpit_targets": skipped_tarpit_targets,
+                "raw_hits": len(res["hits"]),
+                "hits": len(filtered_hits),
+                "tarpit_hosts": tarpit_hosts,
+                "added": added,
+                "queued_run_id": queued_run_id,
+                "chained_fingerprintx_run_id": fpx_run_id,
+            }
         elif tool == "katana":
             if target.strip():
                 seed_urls = [x.strip() for x in target.replace(",", "\n").splitlines() if x.strip()]

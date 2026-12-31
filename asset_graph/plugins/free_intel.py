@@ -11,6 +11,7 @@ from urllib.parse import quote_plus
 
 import httpx
 
+from ..http_egress import make_egress_client
 from ..models import normalize_domain, normalize_ip
 
 # Common Cloudflare IPv4 ranges so active full-port scans never waste packets on CDN anycast edges.
@@ -77,11 +78,7 @@ def detect_cdn_from_internetdb(info: dict[str, Any]) -> str:
 
 def _ipv4_client(timeout: float, *, proxy_url: str | None = None) -> httpx.Client:
     """Create an httpx.Client using `proxy_url` when set, otherwise IPv4-bound direct transport."""
-    px = (proxy_url or "").strip() or None
-    if px:
-        return httpx.Client(proxy=px, timeout=timeout, follow_redirects=False)
-    transport = httpx.HTTPTransport(local_address="0.0.0.0", retries=1)
-    return httpx.Client(transport=transport, timeout=timeout, follow_redirects=False)
+    return make_egress_client(timeout, proxy_url=proxy_url, follow_redirects=False)
 
 
 def query_shodan_internetdb(

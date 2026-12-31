@@ -533,38 +533,54 @@ def build_correlations_and_scores(
                         props_patch={"auth_inconsistency_outlier": True},
                     )
 
-    # 6b. Tarpit / WAF fake-open port detection (>=20 no-banner tcp_only ports per host/IP)
+    # 6b. Cross-batch Tarpit / WAF fake-open port detection:
+    # Either >=20 no-banner tcp_only ports OR >=25 total non-80/443 naabu/portscan ports per host/IP.
     _REAL_PROTO_NAMES = {"ssh", "http", "redis", "memcached", "mysql", "vnc", "amqp", "mqtt", "ftp", "smtp", "rtsp", "jmx", "rdp", "postgres"}
     _tarpit_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    _portscan_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for s in services:
+        sp = s.get("props") or {}
+        tkey = str(sp.get("host") or sp.get("ip") or "").strip().lower()
+        if not tkey:
+            continue
+        pt = int(sp.get("port") or 0)
+        if pt and pt not in (80, 443) and (sp.get("from_portscan") or "naabu" in (s.get("source_set") or [])):
+            if not str(sp.get("tcp_banner") or "").strip() and s.get("liveness_tier") not in (LivenessTier.BIZ_ALIVE.value, LivenessTier.AUTH_GATED.value):
+                _portscan_buckets[tkey].append(s)
         if s.get("liveness_tier") != LivenessTier.TCP_ONLY.value:
             continue
-        sp = s.get("props") or {}
         if str(sp.get("tcp_banner") or "").strip():
             continue
         if str(sp.get("tcp_proto") or "").strip().lower() in _REAL_PROTO_NAMES:
             continue
-        tkey = str(sp.get("host") or sp.get("ip") or "").strip().lower()
-        if tkey:
-            _tarpit_buckets[tkey].append(s)
+        _tarpit_buckets[tkey].append(s)
     tarpit_svc_ids: set[str] = set()
     tarpit_hosts_detected: set[str] = set()
+    all_tarpit_cands: dict[str, list[dict[str, Any]]] = {}
     for tkey, tlist in _tarpit_buckets.items():
         if len(tlist) >= 20:
-            tarpit_hosts_detected.add(tkey)
-            for s in tlist:
-                tarpit_svc_ids.add(s["id"])
-                if not (s.get("props") or {}).get("tarpit_suspected"):
-                    s["props"]["tarpit_suspected"] = True
-                    store.upsert_node(
-                        project, NodeKind.SERVICE, s["canonical_key"],
-                        props_patch={"tarpit_suspected": True},
-                    )
-            for s in tlist:
-                sip = str((s.get("props") or {}).get("ip") or "").strip()
-                if sip and sip != tkey:
-                    store.upsert_node(project, NodeKind.IP, sip, props_patch={"tarpit_suspected": True})
-                    break
+            all_tarpit_cands[tkey] = list(tlist)
+    for tkey, plist in _portscan_buckets.items():
+        uniq_ports = {int((x.get("props") or {}).get("port") or 0) for x in plist}
+        if len(uniq_ports) >= 25:
+            prev = all_tarpit_cands.get(tkey, [])
+            seen_sids = {x["id"] for x in prev}
+            all_tarpit_cands[tkey] = prev + [x for x in plist if x["id"] not in seen_sids]
+    for tkey, tlist in all_tarpit_cands.items():
+        tarpit_hosts_detected.add(tkey)
+        for s in tlist:
+            tarpit_svc_ids.add(s["id"])
+            if not (s.get("props") or {}).get("tarpit_suspected"):
+                s["props"]["tarpit_suspected"] = True
+                store.upsert_node(
+                    project, NodeKind.SERVICE, s["canonical_key"],
+                    props_patch={"tarpit_suspected": True},
+                )
+        for s in tlist:
+            sip = str((s.get("props") or {}).get("ip") or "").strip()
+            if sip and sip != tkey:
+                store.upsert_node(project, NodeKind.IP, sip, props_patch={"tarpit_suspected": True})
+                break
 
     # 6c. Elevate blocked_scope (private-IP DNS leak) services into deduplicated INTERNAL_TOPOLOGY clues
     dns_leak_hosts: set[str] = set()
