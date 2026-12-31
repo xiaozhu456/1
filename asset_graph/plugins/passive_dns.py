@@ -16,6 +16,7 @@ def query_pdns_generic(
     config: dict[str, Any],
     credentials: dict[str, Any],
     timeout: float = 15.0,
+    proxy_url: str | None = None,
 ) -> list[dict[str, Any]]:
     """Query a user-configured passive DNS endpoint.
 
@@ -39,7 +40,8 @@ def query_pdns_generic(
         hname = str(credentials.get("header_name") or "Authorization")
         headers[hname] = f"Bearer {api_key}" if config.get("bearer") and not api_key.lower().startswith("bearer ") else api_key
 
-    with _ipv4_client(timeout) as client:
+    client_ctx = _ipv4_client(timeout, proxy_url=proxy_url) if (proxy_url or "").strip() else _ipv4_client(timeout)
+    with client_ctx as client:
         resp = client.get(url, headers=headers)
         resp.raise_for_status()
         payload = resp.json()

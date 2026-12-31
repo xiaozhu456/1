@@ -125,9 +125,13 @@ def pivot_mapping_task(
     if run_id:
         store.update_scan_run(run_id, status=ScanStatus.RUNNING, started_at=datetime.now(timezone.utc).isoformat())
     guard = AssetScopeGuard(_scope_from_project(proj))
+    proxy_url = str((proj.get("policy_json") or {}).get("proxy_url") or "").strip() or None
     query_fn = _worker_attr("query_mapping_api", query_mapping_api)
     try:
-        hits = query_fn(plugin_key, query, credentials=src["credentials_json"], config=src["config_json"])
+        q_kwargs: dict[str, Any] = {"credentials": src["credentials_json"], "config": src["config_json"]}
+        if proxy_url:
+            q_kwargs["proxy_url"] = proxy_url
+        hits = query_fn(plugin_key, query, **q_kwargs)
         added = 0
         new_in_scope: list[str] = []
         for h in hits:
@@ -209,6 +213,7 @@ def multi_mapping_task(
         "mapping_hunter": 2.0,
         "mapping_quake": 2.0,
     }
+    proxy_url = str((proj.get("policy_json") or {}).get("proxy_url") or "").strip() or None
     query_fn = _worker_attr("query_mapping_api", query_mapping_api)
 
     def _run_one(src_row: dict[str, Any]) -> tuple[str, list[dict[str, Any]], str]:
@@ -225,7 +230,10 @@ def multi_mapping_task(
         except Exception:
             pass
         try:
-            rows = query_fn(pk, queries[pk], credentials=src_row["credentials_json"], config=src_row["config_json"])
+            q_kwargs: dict[str, Any] = {"credentials": src_row["credentials_json"], "config": src_row["config_json"]}
+            if proxy_url:
+                q_kwargs["proxy_url"] = proxy_url
+            rows = query_fn(pk, queries[pk], **q_kwargs)
             return pk, rows, ""
         except Exception as exc:
             return pk, [], redact_secrets(f"{type(exc).__name__}: {exc}")

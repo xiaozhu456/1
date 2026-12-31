@@ -75,13 +75,21 @@ def detect_cdn_from_internetdb(info: dict[str, Any]) -> str:
 
 
 
-def _ipv4_client(timeout: float) -> httpx.Client:
-    """Create an httpx.Client bound to IPv4 (avoids container IPv6 Errno 101) with 1 transport retry."""
+def _ipv4_client(timeout: float, *, proxy_url: str | None = None) -> httpx.Client:
+    """Create an httpx.Client using `proxy_url` when set, otherwise IPv4-bound direct transport."""
+    px = (proxy_url or "").strip() or None
+    if px:
+        return httpx.Client(proxy=px, timeout=timeout, follow_redirects=False)
     transport = httpx.HTTPTransport(local_address="0.0.0.0", retries=1)
     return httpx.Client(transport=transport, timeout=timeout, follow_redirects=False)
 
 
-def query_shodan_internetdb(ip_str: str, *, timeout: float = 8.0) -> dict[str, Any] | None:
+def query_shodan_internetdb(
+    ip_str: str,
+    *,
+    timeout: float = 8.0,
+    proxy_url: str | None = None,
+) -> dict[str, Any] | None:
     ip = normalize_ip(ip_str)
     if not ip:
         return None
@@ -91,7 +99,8 @@ def query_shodan_internetdb(ip_str: str, *, timeout: float = 8.0) -> dict[str, A
             return None
     except ValueError:
         return None
-    with _ipv4_client(timeout) as client:
+    client_ctx = _ipv4_client(timeout, proxy_url=proxy_url) if (proxy_url or "").strip() else _ipv4_client(timeout)
+    with client_ctx as client:
         resp = client.get(f"https://internetdb.shodan.io/{ip}", headers={"User-Agent": "asset-graph/0.2"})
         if resp.status_code == 404:
             return {"ip": ip, "ports": [], "hostnames": [], "cpes": [], "tags": [], "vulns": [], "cdn_vendor": "cloudflare" if is_known_cdn_ip(ip) else ""}
@@ -178,13 +187,15 @@ def query_otx_passive_dns(
     api_key: str,
     timeout: float = 15.0,
     max_results: int = 200,
+    proxy_url: str | None = None,
 ) -> list[dict[str, Any]]:
     base = normalize_domain(domain)
     if not base:
         return []
     if not api_key.strip():
         raise ValueError("OTX passive DNS requires a free X-OTX-API-KEY from otx.alienvault.com")
-    with _ipv4_client(timeout) as client:
+    client_ctx = _ipv4_client(timeout, proxy_url=proxy_url) if (proxy_url or "").strip() else _ipv4_client(timeout)
+    with client_ctx as client:
         resp = client.get(
             f"https://otx.alienvault.com/api/v1/indicators/domain/{base}/passive_dns",
             headers={"X-OTX-API-KEY": api_key.strip(), "User-Agent": "asset-graph/0.2"},

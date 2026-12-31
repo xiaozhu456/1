@@ -177,6 +177,47 @@ class TestQaAuditFixes(unittest.TestCase):
         self.assertEqual(res["skipped_live_dns"], 1)
         self.assertEqual(res["checked"], 0)
 
+    def test_mapping_backoff_fails_fast_on_errno_minus_9(self) -> None:
+        import httpx
+        from asset_graph.plugins.mapping import _request_with_backoff
+
+        fake_client = MagicMock()
+        fake_client.get.side_effect = httpx.ConnectError("[Errno -9] Address family for hostname not supported")
+        with patch("asset_graph.plugins.mapping.time.sleep") as mock_sleep:
+            with self.assertRaises(RuntimeError) as ctx:
+                _request_with_backoff(fake_client, "GET", "https://fofa.info/api/v1/search/all")
+        self.assertIn("Errno -9", str(ctx.exception))
+        self.assertEqual(fake_client.get.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    @unittest.skipUnless(_HAS_API_DEPS, "fastapi/celery not installed locally")
+    def test_free_intel_preserves_source_on_error_and_marks_internetdb_failed(self) -> None:
+        from asset_graph.tasks import intel as intel_mod
+
+        fake_store = MagicMock()
+        fake_store.get_project.return_value = {
+            "id": "p1",
+            "allowed_hosts": ["*.cyberghostvpn.com"],
+            "policy_json": {"proxy_url": "http://192.168.8.1:7897"},
+        }
+        fake_store.get_source.return_value = {"credentials_json": {"api_key": "k"}}
+        with patch.object(intel_mod, "get_store", return_value=fake_store), \
+             patch("asset_graph.plugins.free_intel.query_otx_passive_dns", side_effect=TimeoutError("timed out")) as mock_otx:
+            res = intel_mod.free_intel_task.run("r-otx", "p1", "otx_pdns", "cyberghostvpn.com", False)
+        self.assertIn("timed out", res["error"])
+        self.assertEqual(mock_otx.call_args.kwargs.get("proxy_url"), "http://192.168.8.1:7897")
+        last_call = fake_store.update_scan_run.call_args
+        self.assertEqual(last_call.kwargs["stats"], {"source": "otx_pdns"})
+
+        fake_store.reset_mock()
+        fake_store.list_nodes.return_value = [{"canonical_key": "1.1.1.1", "props": {}}]
+        with patch.object(intel_mod, "get_store", return_value=fake_store), \
+             patch("asset_graph.plugins.free_intel.query_shodan_internetdb", side_effect=RuntimeError("ConnectError: [Errno -9]")) as mock_idb:
+            res2 = intel_mod.free_intel_task.run("r-idb", "p1", "internetdb", "", False)
+        self.assertEqual(res2["enriched_ips"], 0)
+        self.assertEqual(mock_idb.call_args.kwargs.get("proxy_url"), "http://192.168.8.1:7897")
+        self.assertEqual(fake_store.update_scan_run.call_args.kwargs["status"].value, "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,13 +48,14 @@ def passive_expand_task(project_id: str, domain: str, plugin_key: str = "ct_crts
     added = 0
     new_in_scope: list[str] = []
     effective_plugin = plugin_key
+    proxy_url = str((proj.get("policy_json") or {}).get("proxy_url") or "").strip() or None
     if plugin_key == "ct_crtsh":
         try:
-            hits = query_ct_crtsh(domain)
+            hits = query_ct_crtsh(domain, proxy_url=proxy_url) if proxy_url else query_ct_crtsh(domain)
         except Exception:
             cs_src = store.get_source("ct_certspotter", redact_creds=False) or {}
             cs_key = str(((cs_src.get("credentials_json") or {}) if isinstance(cs_src, dict) else {}).get("api_key") or "")
-            hits = query_ct_certspotter(domain, api_key=cs_key)
+            hits = query_ct_certspotter(domain, api_key=cs_key, proxy_url=proxy_url) if proxy_url else query_ct_certspotter(domain, api_key=cs_key)
             effective_plugin = "ct_certspotter"
         for h in hits:
             dom = normalize_domain(h["domain"])
@@ -70,7 +71,8 @@ def passive_expand_task(project_id: str, domain: str, plugin_key: str = "ct_crts
                 if in_scope:
                     new_in_scope.append(dom)
     elif plugin_key == "ct_certspotter":
-        hits = query_ct_certspotter(domain, api_key=str((src["credentials_json"] or {}).get("api_key") or ""))
+        cs_key = str((src["credentials_json"] or {}).get("api_key") or "")
+        hits = query_ct_certspotter(domain, api_key=cs_key, proxy_url=proxy_url) if proxy_url else query_ct_certspotter(domain, api_key=cs_key)
         for h in hits:
             dom = normalize_domain(h["domain"])
             in_scope = _passive_in_scope(dom, proj)
@@ -85,7 +87,11 @@ def passive_expand_task(project_id: str, domain: str, plugin_key: str = "ct_crts
                 if in_scope:
                     new_in_scope.append(dom)
     elif plugin_key == "pdns_generic":
-        hits = query_pdns_generic(domain, config=src["config_json"], credentials=src["credentials_json"])
+        hits = (
+            query_pdns_generic(domain, config=src["config_json"], credentials=src["credentials_json"], proxy_url=proxy_url)
+            if proxy_url
+            else query_pdns_generic(domain, config=src["config_json"], credentials=src["credentials_json"])
+        )
         did, _ = store.upsert_node(project_id, NodeKind.DOMAIN, normalize_domain(domain), scope_status=ScopeStatus.IN_SCOPE, source="pdns_generic")
         for h in hits:
             ip = h["ip"]
@@ -125,10 +131,11 @@ def free_intel_task(
         return {"error": "project_not_found"}
 
     guard = AssetScopeGuard(_scope_from_project(proj))
-    store.update_scan_run(run_id, status=ScanStatus.RUNNING, started_at=datetime.now(timezone.utc).isoformat())
+    proxy_url = str((proj.get("policy_json") or {}).get("proxy_url") or "").strip() or None
+    src = source.strip().lower()
+    store.update_scan_run(run_id, status=ScanStatus.RUNNING, started_at=datetime.now(timezone.utc).isoformat(), stats={"source": src})
     added = 0
     queued_run_id: str | None = None
-    src = source.strip().lower()
     fake_net = ipaddress.ip_network("198.18.0.0/15")
 
     def _is_public_ip(ip_val: str) -> bool:
@@ -180,16 +187,25 @@ def free_intel_task(
 
             def _fetch_idb(ip_val: str) -> tuple[str, dict[str, Any] | None, str]:
                 try:
-                    return ip_val, query_shodan_internetdb(ip_val, timeout=6.0), ""
+                    info = query_shodan_internetdb(ip_val, timeout=6.0, proxy_url=proxy_url) if proxy_url else query_shodan_internetdb(ip_val, timeout=6.0)
+                    return ip_val, info, ""
                 except Exception as exc:
-                    return ip_val, None, type(exc).__name__
+                    return ip_val, None, redact_secrets(f"{type(exc).__name__}: {exc}")[:120]
 
             idb_results: list[tuple[str, dict[str, Any] | None, str]] = []
             if ips:
-                with ThreadPoolExecutor(max_workers=min(4, len(ips))) as pool:
-                    futs = [pool.submit(_fetch_idb, ip) for ip in ips]
-                    for fut in as_completed(futs):
-                        idb_results.append(fut.result())
+                # Batch in chunks of 6 so deterministic network errors fail fast instead of burning minutes.
+                batch_sz = 6
+                for start in range(0, len(ips), batch_sz):
+                    chunk = ips[start : start + batch_sz]
+                    with ThreadPoolExecutor(max_workers=min(4, len(chunk))) as pool:
+                        futs = [pool.submit(_fetch_idb, ip) for ip in chunk]
+                        for fut in as_completed(futs):
+                            idb_results.append(fut.result())
+                    ok_so_far = sum(1 for _ip, info_v, err_v in idb_results if not err_v and info_v is not None)
+                    err_so_far = sum(1 for _ip, _info_v, err_v in idb_results if err_v)
+                    if ok_so_far == 0 and err_so_far >= len(chunk):
+                        break
 
             for ip, info, err in idb_results:
                 if err:
@@ -286,6 +302,15 @@ def free_intel_task(
                 "errors": errors[:10],
                 "queued_run_id": queued_run_id,
             }
+            if ips and enriched == 0 and errors:
+                store.update_scan_run(
+                    run_id,
+                    status=ScanStatus.FAILED,
+                    finished_at=datetime.now(timezone.utc).isoformat(),
+                    stats=stats,
+                    error_summary=errors[0][:500],
+                )
+                return stats
         elif src == "urlscan":
             roots = _project_root_domains_for_intel(store, proj, target)
             if not roots:
@@ -387,7 +412,7 @@ def free_intel_task(
             for idx, base in enumerate(roots):
                 if idx > 0:
                     time.sleep(0.3)
-                hits = query_otx_passive_dns(base, api_key=api_key)
+                hits = query_otx_passive_dns(base, api_key=api_key, proxy_url=proxy_url) if proxy_url else query_otx_passive_dns(base, api_key=api_key)
                 total_hits += len(hits)
                 for h in hits:
                     dom = normalize_domain(h.get("domain") or "")
@@ -437,5 +462,11 @@ def free_intel_task(
         return stats
     except Exception as exc:
         err_msg = redact_secrets(f"{type(exc).__name__}: {exc}")
-        store.update_scan_run(run_id, status=ScanStatus.FAILED, finished_at=datetime.now(timezone.utc).isoformat(), error_summary=err_msg[:500])
+        store.update_scan_run(
+            run_id,
+            status=ScanStatus.FAILED,
+            finished_at=datetime.now(timezone.utc).isoformat(),
+            stats={"source": src},
+            error_summary=err_msg[:500],
+        )
         return {"source": src, "error": err_msg[:300]}

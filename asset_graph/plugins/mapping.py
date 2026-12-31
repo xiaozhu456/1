@@ -15,6 +15,17 @@ from ..models import normalize_domain, normalize_ip, normalize_service_url
 MAPPING_PLUGINS = ("mapping_fofa", "mapping_hunter", "mapping_quake", "mapping_shodan")
 
 
+def _is_non_retryable_connect_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(tok in msg for tok in (
+        "errno -9",
+        "address family for hostname not supported",
+        "errno 101",
+        "network is unreachable",
+        "name or service not known",
+    ))
+
+
 def _request_with_backoff(client: httpx.Client, method: str, url: str, **kwargs: Any) -> httpx.Response:
     """Execute HTTP request with bounded retry backoff on 429/502/503/504 and transient DNS/connect errors."""
     delays = (2.0, 5.0, 10.0)
@@ -31,7 +42,7 @@ def _request_with_backoff(client: httpx.Client, method: str, url: str, **kwargs:
                 resp = client.request(verb, url, **kwargs)
         except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
             last_exc = exc
-            if attempt >= len(delays):
+            if _is_non_retryable_connect_error(exc) or attempt >= len(delays):
                 raise RuntimeError(redact_secrets(f"{type(exc).__name__}: {exc}")) from exc
             time.sleep(delays[attempt])
             continue
@@ -50,8 +61,11 @@ def _request_with_backoff(client: httpx.Client, method: str, url: str, **kwargs:
 
 
 
-def _ipv4_client(timeout: float) -> httpx.Client:
-    """Create an httpx.Client bound to IPv4 (avoids container IPv6 Errno 101) with 1 transport retry."""
+def _ipv4_client(timeout: float, *, proxy_url: str | None = None) -> httpx.Client:
+    """Create an httpx.Client using `proxy_url` when set, otherwise IPv4-bound direct transport."""
+    px = (proxy_url or "").strip() or None
+    if px:
+        return httpx.Client(proxy=px, timeout=timeout, follow_redirects=False)
     transport = httpx.HTTPTransport(local_address="0.0.0.0", retries=1)
     return httpx.Client(transport=transport, timeout=timeout, follow_redirects=False)
 
@@ -119,6 +133,7 @@ def query_mapping_api(
     config: dict[str, Any] | None = None,
     size: int = 50,
     timeout: float = 20.0,
+    proxy_url: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run one query against FOFA / Hunter / Quake / Shodan and normalize hits."""
     cfg = config or {}
@@ -127,7 +142,8 @@ def query_mapping_api(
         return []
     eff_size = max(1, min(int(size), 100))
 
-    with _ipv4_client(timeout) as client:
+    client_ctx = _ipv4_client(timeout, proxy_url=proxy_url) if (proxy_url or "").strip() else _ipv4_client(timeout)
+    with client_ctx as client:
         if plugin_key == "mapping_fofa":
             email = str(credentials.get("email") or "").strip()
             key = str(credentials.get("api_key") or "").strip()
